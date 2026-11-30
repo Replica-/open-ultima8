@@ -255,7 +255,8 @@ scenery), `people.rs`, `items.rs`, `combat.rs`, `attacks.rs` (how people answer 
   Avatar's footing (`eye_height`) and along the ground keeps a pace of its own (`Pan`: his steady pace from `Avatar::pace`, put right by his mean offset over a cycle; with none, eases to him, never past); the world is put on whole screen pixels (`draw::snap`). `App`'s work is split by concern: `window.rs` (winit
   events), `frame.rs` (advancing the game, script events, sounds, dying), `draw.rs` (drawing a
   frame: `redraw` → `draw_frame` → the world, then `draw_overlay` with `draw_windows` and
-  `draw_speech`; `present`), `view.rs` (the camera, interface size, zoom and looks, picked for the
+  `draw_speech`, and ours: `draw_health_bars` over the hurt, `draw_vitals` the Avatar's hits and
+  mana; `present`), `view.rs` (the camera, interface size, zoom and looks, picked for the
   screen until the player picks: `first_scale`, `first_zoom`), `gamedir.rs` (finding the game's
   files), `controls.rs` (the mouse), `commands.rs` (keys, save/load), `book.rs` (the game menu
   and the settings' values), `slider.rs` (the original's "how many?" for part of a pile).
@@ -271,7 +272,8 @@ scenery), `people.rs`, `items.rs`, `combat.rs`, `attacks.rs` (how people answer 
   mouse's moves and buttons (`App::mouse_button`, the one place a left or right press is
   routed), walking, jumps, zoom, and the screen buttons; `App::owner` says who moved the pointer
   last.
-  `gumps.rs` is item windows (opened by scripts' `Item::openGump`: bags, chests, the paperdoll),
+  `gumps.rs` is item windows (opened by scripts' `Item::openGump`: bags, chests, the paperdoll;
+  beside a bag's, our grid of what's in it, picked and dropped on as the bag itself),
   `art.rs` the original's window art (U8GUMPS.FLX) and item areas (GUMPAGE.DAT), shared with the
   menus. `ui.rs` shows barks, conversation choices (numbered panel or the original's bulleted style)
   and notices (speech and replies optionally in the readable type, `Words`, set again at the overlay's resolution), and `ui/readable.rs` books, scrolls, graves and plaques; book and scroll text and the readable speech type are in `pagefont.rs`, and `cover.rs` adds a book's

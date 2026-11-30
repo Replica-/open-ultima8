@@ -36,6 +36,10 @@ pub enum Setting {
     /// Speech and replies in the readable type, and its size (ours).
     SpeechFont,
     SpeechSize,
+    /// Health bars over hurt people, the Avatar's hits and mana, a grid beside bags (ours).
+    HealthBars,
+    Vitals,
+    ItemGrid,
     Cutaway,
     Roofs,
     Follow,
@@ -56,7 +60,10 @@ pub const ON_TAB: [&[Setting]; 4] = {
         &[Upscaler, Scale, Zoom, Fullscreen, Brightness, ColourFix, SmoothCamera, FrameTime],
         &[Music, Volume, Song, Effects, Footsteps, Ambience],
         &[Buttons, Pad, PadSpeed, Deadzone, SwapSticks, TouchButtons],
-        &[TextStyle, SpeechFont, SpeechSize, Cutaway, Roofs, Follow, Cheats, Restored, Discord, Editor, Language],
+        &[
+            TextStyle, SpeechFont, SpeechSize, HealthBars, Vitals, ItemGrid, Cutaway, Roofs, Follow, Cheats, Restored,
+            Discord, Editor, Language,
+        ],
     ]
 };
 const KEYS_TAB: usize = 4;
@@ -417,7 +424,7 @@ mod tests {
         for (i, s) in all.iter().enumerate() {
             assert!(!all[i + 1..].contains(s), "{s:?} twice");
         }
-        assert_eq!(all.len(), 31);
+        assert_eq!(all.len(), 34);
     }
 
     /// The keys: up and down choose, left and right change (stopping at the ends), Enter goes on

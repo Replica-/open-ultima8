@@ -55,6 +55,77 @@ fn snap(o: f32, fs: f32, k: f32) -> f32 {
     (o * fs / k).round() * k
 }
 
+/// The bar over someone hurt, and the Avatar's hits and mana bars ([w, h], interface pixels).
+const HEALTH_BAR: (i32, i32) = (20, 4);
+const VITALS_BAR: (i32, i32) = (50, 6);
+/// The game's small font (9 high, with a slash), for those numbers and piles' counts, made
+/// light to read over the dark (it's drawn dark grey).
+const SMALL_FONT: usize = 4;
+const SMALL_INK: [u8; 3] = [236, 226, 200];
+
+fn small_text(ui: &ui::ScriptUi, s: &str, pal: &u8data::palette::Palette) -> u8data::font::TextImage {
+    let mut img = ui.text(SMALL_FONT, s, pal);
+    img.rgba.chunks_exact_mut(4).filter(|p| p[3] > 0).for_each(|p| p[..3].copy_from_slice(&SMALL_INK));
+    img
+}
+
+/// A health bar to draw: where ([x, y, w, h], interface pixels), how much is filled, its colour.
+#[derive(Debug, PartialEq)]
+struct HealthBar {
+    at: [i32; 4],
+    fill: i32,
+    colour: [u8; 4],
+}
+
+/// The bars over everyone hurt on the Avatar's floor and in the view (`o` the view's top-left
+/// on the map, `k` interface pixels to a game pixel): what's left of their health, green, then
+/// yellow under half, red under a quarter. `full` keeps the most each has been seen with, by
+/// shape: creatures made in play have no strength to reckon it from.
+fn health_bars(
+    world: &u8engine::world::World,
+    stats: &u8engine::stats::Stats,
+    full: &mut std::collections::HashMap<ObjId, (u32, i16)>,
+    (ox, oy): (f32, f32),
+    k: f32,
+    (vw, vh): (u32, u32),
+) -> Vec<HealthBar> {
+    let mut bars = vec![];
+    for id in (0..256u16).filter(|&id| id != AVATAR) {
+        let Some(st) = stats.get(id).filter(|s| !s.dead) else {
+            full.remove(&id);
+            continue;
+        };
+        let Some(e) = world.index(id).map(|i| world.entry(i)) else { continue };
+        if !e.traits.actor || !e.shown() || !world.same_floor(AVATAR, id) {
+            continue;
+        }
+        let most = full.entry(id).or_insert((e.it.shape, 0));
+        if most.0 != e.it.shape {
+            *most = (e.it.shape, 0); // (someone else in that slot now)
+        }
+        most.1 = most.1.max(st.hp).max(st.max_hp());
+        let (now, most) = (st.hp, most.1);
+        if now <= 0 || now >= most || st.feigning > 0 {
+            continue;
+        }
+        let (sx, sy) = u8render::project(e.it.x, e.it.y, e.z1);
+        let (x, y) = (((sx as f32 - ox) * k).round() as i32, ((sy as f32 - oy) * k).round() as i32);
+        let (w, h) = HEALTH_BAR;
+        let (x, y) = (x - w / 2, y - h - 4); // (just over their head)
+        if x + w < 0 || y + h < 0 || x >= vw as i32 || y >= vh as i32 {
+            continue;
+        }
+        let fill = ((now as i32 * (w - 2)) / most as i32).clamp(1, w - 2);
+        let colour = match now as i32 * 4 / most as i32 {
+            0 => [200, 40, 30, 255],
+            1 => [220, 190, 40, 255],
+            _ => [60, 190, 60, 255],
+        };
+        bars.push(HealthBar { at: [x, y, w, h], fill, colour });
+    }
+    bars
+}
+
 /// How much bigger xBRZ makes things for a zoom (none below 1.5×; the GPU does the rest).
 fn xbrz_factor(zoom: f32) -> u32 {
     (zoom.round() as u32).clamp(1, MAX_XBRZ)
@@ -98,7 +169,9 @@ impl App {
     /// Is anything over the world? (Nothing, the usual while walking about: no overlay to draw
     /// or send.)
     fn overlay_used(&self) -> bool {
-        !self.windows.items().is_empty()
+        self.settings.vitals
+            || self.settings.health_bars
+            || !self.windows.items().is_empty()
             || self.windows.gauge.is_some()
             || self.item_drag.is_some()
             || self.ui.as_ref().is_some_and(|u| !u.is_empty())
@@ -187,6 +260,13 @@ impl App {
     /// pointer.
     fn draw_overlay(&mut self, canvas: &mut Canvas, ui_ss: u32, (vw, vh): (u32, u32)) {
         let (mouse, buttons_up) = (self.mouse_game(), self.touch_buttons_up());
+        (self.windows.grid, self.windows.view) = (self.settings.item_grid, (vw as i32, vh as i32));
+        if self.settings.health_bars {
+            self.draw_health_bars(canvas, ui_ss, (vw, vh));
+        }
+        if self.settings.vitals {
+            self.draw_vitals(canvas, ui_ss);
+        }
         self.draw_windows(canvas, ui_ss);
         if let (Some(controls::Ghost::Window), Some(it)) =
             (self.drag_ghost, self.item_drag.and_then(|id| self.game.world.get(id)))
@@ -270,10 +350,58 @@ impl App {
                 }
             };
             self.windows.draw(canvas, art, gd, &self.game.world, &mut self.ui_cache, stats);
+            // How many are in a pile, in the corner of its cell in a bag's grid.
+            if let Some(ui) = &self.ui {
+                for (id, c) in self.windows.grid_cells(gd, art, &game.world) {
+                    let Some(it) = game.world.get(id).filter(|_| game.is_pile(id)) else { continue };
+                    let img = small_text(ui, &it.quality.to_string(), &gd.palette);
+                    text::draw(canvas, ui_ss, &img, c[0] + c[2] - 2 - img.w as i32, c[1] + c[3] - 1 - img.h as i32);
+                }
+            }
             if let Some(st) = self.game.stats.get(AVATAR) {
                 let bars = [(st.hp, st.max_hp()), (st.mana, st.max_mana())];
                 self.windows.draw_gauge(canvas, art, gd, ui_ss, bars);
             }
+        }
+    }
+
+    /// A bar over everyone hurt on the Avatar's floor (ours): how much of their health is left,
+    /// green, then yellow under half, red under a quarter. Creatures made in play have no
+    /// strength to reckon their most from: theirs is the most they've been seen with.
+    fn draw_health_bars(&mut self, canvas: &mut Canvas, ui_ss: u32, (vw, vh): (u32, u32)) {
+        let (o, _) = self.world_view();
+        let k = self.view.zoom / self.view.scale as f32;
+        let bars = health_bars(&self.game.world, &self.game.stats, &mut self.full_hp, o, k, (vw, vh));
+        for HealthBar { at: [x, y, w, h], fill, colour } in bars {
+            text::block(canvas, ui_ss, [x, y, w, h], [0, 0, 0, 255]);
+            text::block(canvas, ui_ss, [x + 1, y + 1, w - 2, h - 2], [70, 20, 16, 255]);
+            text::block(canvas, ui_ss, [x + 1, y + 1, fill, h - 2], colour);
+        }
+    }
+
+    /// The Avatar's hits and mana in the top-left corner, as bars with their numbers (ours).
+    fn draw_vitals(&mut self, canvas: &mut Canvas, ui_ss: u32) {
+        let (Some(st), Some(ui)) = (self.game.stats.get(AVATAR), &self.ui) else { return };
+        let pal = &self.game.data.palette;
+        let rows = [
+            (st.hp, st.max_hp(), [200, 40, 30, 255], [60, 14, 10, 255]),
+            (st.mana, st.max_mana(), [60, 110, 230, 255], [14, 24, 64, 255]),
+        ];
+        let imgs: Vec<_> =
+            rows.iter().map(|&(now, most, ..)| small_text(ui, &format!("{}/{}", now.max(0), most), pal)).collect();
+        let (bar_w, gap) = (VITALS_BAR.0, 4);
+        let row_h = imgs.iter().map(|i| i.h as i32).max().unwrap_or(7).max(VITALS_BAR.1) + 2;
+        let text_w = imgs.iter().map(|i| i.w as i32).max().unwrap_or(0);
+        let (x0, y0) = (4, 4);
+        text::shade(canvas, ui_ss, [x0, y0, bar_w + gap + text_w + 8, row_h * 2 + 4]);
+        for (n, (&(now, most, on, off), img)) in rows.iter().zip(&imgs).enumerate() {
+            let y = y0 + 2 + n as i32 * row_h;
+            let (bx, by) = (x0 + 3, y + (row_h - VITALS_BAR.1) / 2);
+            let fill = if most > 0 { (now.clamp(0, most) as i32 * bar_w) / most as i32 } else { 0 };
+            text::block(canvas, ui_ss, [bx - 1, by - 1, bar_w + 2, VITALS_BAR.1 + 2], [0, 0, 0, 255]);
+            text::block(canvas, ui_ss, [bx, by, bar_w, VITALS_BAR.1], off);
+            text::block(canvas, ui_ss, [bx, by, fill, VITALS_BAR.1], on);
+            text::draw_plain(canvas, ui_ss, img, bx + bar_w + gap, y + (row_h - img.h as i32) / 2);
         }
     }
 
@@ -450,6 +578,48 @@ mod tests {
         assert_ne!(carrier, held);
         assert!(speech_anchor(world, held).is_some());
         assert_eq!(speech_anchor(world, held), speech_anchor(world, carrier));
+    }
+
+    /// Someone hurt on the Avatar's floor gets a bar just over their head, filled by what's left
+    /// (green, yellow under half, red under a quarter); nobody unhurt or dead does. A creature
+    /// with no strength to reckon from has the most it was seen with as its full.
+    #[test]
+    #[ignore]
+    fn the_hurt_have_health_bars() {
+        let Ok(dir) = std::env::var("U8_DATA") else { return };
+        let mut g = u8engine::Game::open(std::path::Path::new(&dir), Some(0), None).unwrap();
+        let w = &g.world;
+        let someone = (2..256u16)
+            .find(|&id| {
+                w.index(id).is_some_and(|i| w.entry(i).traits.actor && w.entry(i).shown())
+                    && w.same_floor(AVATAR, id)
+                    && g.stats.get(id).is_some_and(|s| !s.dead && s.max_hp() > 4)
+            })
+            .expect("someone about");
+        let e = w.entry(w.index(someone).unwrap());
+        let (sx, sy) = u8render::project(e.it.x, e.it.y, e.z1);
+        // A view 320 by 200 at zoom 1 with them in the middle.
+        let o = ((sx - 160) as f32, (sy - 100) as f32);
+        let mut full = Default::default();
+        let bars = |g: &u8engine::Game, full: &mut _| health_bars(&g.world, &g.stats, full, o, 1.0, (320, 200));
+        let unhurt = bars(&g, &mut full);
+        assert!(unhurt.iter().all(|b| b.at[0] != 160 - HEALTH_BAR.0 / 2 || b.at[1] != 100 - HEALTH_BAR.1 - 4));
+        let most = g.stats.get(someone).unwrap().max_hp();
+        g.stats.get_mut(someone).unwrap().hp = most / 5;
+        let hurt = bars(&g, &mut full);
+        let bar =
+            hurt.iter().find(|b| b.at == [160 - HEALTH_BAR.0 / 2, 100 - HEALTH_BAR.1 - 4, HEALTH_BAR.0, HEALTH_BAR.1]);
+        let bar = bar.expect("a bar over their head");
+        assert_eq!(bar.colour[0], 200, "red under a quarter");
+        assert!(bar.fill >= 1 && bar.fill < HEALTH_BAR.0 / 3);
+        g.stats.get_mut(someone).unwrap().dead = true;
+        assert_eq!(bars(&g, &mut full).len(), hurt.len() - 1, "not once dead");
+        // A creature made in play: strength 0, so its full is what it was first seen with.
+        let s = g.stats.get_mut(someone).unwrap();
+        (s.dead, s.str, s.hp) = (false, 0, 30);
+        assert_eq!(bars(&g, &mut full).len(), hurt.len() - 1, "first seen: full");
+        g.stats.get_mut(someone).unwrap().hp = 20;
+        assert_eq!(bars(&g, &mut full).len(), hurt.len(), "then hurt: a bar");
     }
 
     fn px_at(px: &[u8], w: u32, x: i32, y: i32) -> [u8; 4] {

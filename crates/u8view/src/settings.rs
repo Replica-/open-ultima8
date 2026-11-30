@@ -50,6 +50,12 @@ pub struct Settings {
     /// The language to play in, by its files' letter (empty: the install's own; see
     /// `u8data::lang`). Takes effect at the next start.
     pub language: String,
+    /// Health bars over hurt people and creatures (ours).
+    pub health_bars: bool,
+    /// The Avatar's hits and mana always shown in the corner (ours).
+    pub vitals: bool,
+    /// A grid of what's in a bag beside its window (ours).
+    pub item_grid: bool,
 }
 
 impl Default for Settings {
@@ -83,6 +89,9 @@ impl Default for Settings {
             swap_sticks: false,
             touch_buttons: true,
             language: String::new(),
+            health_bars: true,
+            vitals: true,
+            item_grid: true,
         }
     }
 }
@@ -145,6 +154,9 @@ impl Settings {
                 "pad_deadzone" => s.pad_deadzone = v.parse::<f32>().map_or(s.pad_deadzone, |x| x.clamp(0.05, 0.5)),
                 "swap_sticks" => s.swap_sticks = on,
                 "touch_buttons" => s.touch_buttons = on,
+                "health_bars" => s.health_bars = on,
+                "vitals" => s.vitals = on,
+                "item_grid" => s.item_grid = on,
                 _ => {}
             }
         }
@@ -164,7 +176,7 @@ impl Settings {
              version = 2\nupscaler = {}\nscale = {}\nzoom = {:.2}\nclassic_text = {}\nmusic = {}\neffects = {}\nfootsteps = {}\nvolume = {:.1}\nambience = {:.1}\n\
              cutaway = {}\nsmooth_camera = {}\nfullscreen = {}\nleft_handed = {}\ngamma = {:.1}\ncolour_fix = {}\ncheats = {}\nrestored = {}\n\
              discord = {}\ndata = {}\nfinished = {}\npad = {}\npad_speed = {:.1}\npad_deadzone = {:.2}\nswap_sticks = {}\ntouch_buttons = {}\nlanguage = {}\n\
-             speech_font = {}\nspeech_size = {}\n",
+             speech_font = {}\nspeech_size = {}\nhealth_bars = {}\nvitals = {}\nitem_grid = {}\n",
             self.upscaler,
             self.scale,
             self.zoom,
@@ -192,7 +204,10 @@ impl Settings {
             self.touch_buttons,
             self.language,
             self.speech_font,
-            self.speech_size
+            self.speech_size,
+            self.health_bars,
+            self.vitals,
+            self.item_grid
         )
     }
 
@@ -252,6 +267,8 @@ mod tests {
             footsteps: false,
             speech_font: true,
             speech_size: 3,
+            health_bars: false,
+            item_grid: false,
             ..Default::default()
         };
         assert_eq!(Settings::parse(&s.to_text()), s);

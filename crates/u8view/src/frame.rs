@@ -147,6 +147,17 @@ impl App {
         if st != self.stats_seen {
             (self.stats_seen, self.dirty) = (st, true);
         }
+        // Everyone's hit points (the health bars over the hurt).
+        if self.settings.health_bars {
+            let stats = &self.game.stats;
+            let hp = (0..256u16).fold(0u64, |h, id| {
+                let v = stats.get(id).map_or(0, |s| s.hp as u16 as u64 | (s.dead as u64) << 16);
+                h.wrapping_mul(0x100000001b3).wrapping_add(v)
+            });
+            if hp != self.hp_seen {
+                (self.hp_seen, self.dirty) = (hp, true);
+            }
+        }
         let view = self.view_rect();
         self.dirty |= self.painter.sync(&self.game.data, &mut self.game.world, view);
         #[cfg(feature = "audio")]

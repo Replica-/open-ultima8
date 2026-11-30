@@ -7,7 +7,7 @@ use u8engine::{
     world::World,
     ObjId,
 };
-use u8render::{Canvas, SpriteCache};
+use u8render::{text, Canvas, SpriteCache};
 
 /// The Avatar's paperdoll window (U8GUMPS.FLX 1).
 pub const PAPERDOLL: u32 = 1;
@@ -32,6 +32,18 @@ pub const GAUGE_SCALE: i32 = 2;
 pub const GAUGE_ID: ObjId = ObjId::MAX;
 /// Where a thing dropped onto a bag (not into its open window) goes in it.
 pub const STOW_AT: (i32, i32) = (20, 20);
+/// The grid beside a bag's window (ours): what's in it, a thing to a cell this big (game
+/// pixels), this many across, inside a border this wide. Picking from a cell is picking the
+/// thing in the bag.
+const GRID_CELL: i32 = 22;
+const GRID_COLS: i32 = 4;
+const GRID_PAD: i32 = 3;
+/// The grid's colours: its panel, a cell, a cell's edge.
+const GRID_BACK: [u8; 4] = [20, 16, 12, 255];
+const GRID_CELL_BACK: [u8; 4] = [46, 38, 28, 255];
+const GRID_EDGE: [u8; 4] = [92, 76, 52, 255];
+/// A grid's cells: the thing in each, and where ([x, y, w, h], game pixels).
+type Cells = Vec<(ObjId, [i32; 4])>;
 
 struct Win {
     item: ObjId,
@@ -116,6 +128,10 @@ pub struct Windows {
     pub gauge: Option<(i32, i32)>,
     /// Show editor-only things in windows (trap markers in chests), as the editor view does.
     pub editor: bool,
+    /// A grid of what's in each bag beside its window (Settings: Bag grid), and the view's size
+    /// it's kept in (game pixels; as last drawn).
+    pub grid: bool,
+    pub view: (i32, i32),
 }
 
 impl Windows {
@@ -249,6 +265,46 @@ impl Windows {
         Some([x - f.xoff, y - f.yoff, f.width as i32, f.height as i32])
     }
 
+    /// Where window `w`'s grid goes ([x, y, w, h], game pixels in the view) for `n` things: on
+    /// its right, else (no room in the view) its left; none on the paperdoll or with it off.
+    fn grid_rect(&self, art: &GumpArt, w: &Win, n: usize) -> Option<[i32; 4]> {
+        if !self.grid || w.gump == PAPERDOLL {
+            return None;
+        }
+        let rows = (n as i32 + GRID_COLS - 1).div_euclid(GRID_COLS).max(1);
+        let (gw, gh) = (GRID_COLS * GRID_CELL + 2 * GRID_PAD, rows * GRID_CELL + 2 * GRID_PAD);
+        let (ww, _) = art.size(w.gump);
+        let (vw, vh) = self.view;
+        let right = w.at.0 + ww + 2;
+        let x = if right + gw > vw && w.at.0 - gw - 2 >= 0 { w.at.0 - gw - 2 } else { right };
+        let y = if vh > 0 { w.at.1.min(vh - gh).max(0) } else { w.at.1 };
+        Some([x, y, gw, gh])
+    }
+
+    /// Window `w`'s grid and its cells with the things in them ([x, y, w, h] each, game pixels).
+    fn grid_of(&self, gd: &GameData, art: &GumpArt, world: &World, w: &Win) -> Option<([i32; 4], Cells)> {
+        let items = w.contents(gd, world, self.editor);
+        let r = self.grid_rect(art, w, items.len())?;
+        let cell = |i: i32| {
+            let (cx, cy) = (i % GRID_COLS, i / GRID_COLS);
+            [r[0] + GRID_PAD + cx * GRID_CELL, r[1] + GRID_PAD + cy * GRID_CELL, GRID_CELL, GRID_CELL]
+        };
+        Some((r, items.into_iter().enumerate().map(|(i, id)| (id, cell(i as i32))).collect()))
+    }
+
+    /// Every open bag's grid cells and what's in them, bottom window first (for the counts on
+    /// piles, drawn over the grid).
+    pub fn grid_cells(&self, gd: &GameData, art: &GumpArt, world: &World) -> Vec<(ObjId, [i32; 4])> {
+        self.wins.iter().filter_map(|w| self.grid_of(gd, art, world, w)).flat_map(|(_, c)| c).collect()
+    }
+
+    /// On window `w`'s grid at (x, y): Some(the thing in the cell there, if any).
+    fn grid_hit(&self, gd: &GameData, art: &GumpArt, world: &World, w: &Win, x: i32, y: i32) -> Option<Option<ObjId>> {
+        let inside = |r: &[i32; 4]| (r[0]..r[0] + r[2]).contains(&x) && (r[1]..r[1] + r[3]).contains(&y);
+        let (r, cells) = self.grid_of(gd, art, world, w)?;
+        inside(&r).then(|| cells.iter().find(|(_, c)| inside(c)).map(|&(id, _)| id))
+    }
+
     /// What an item dropped at (x, y) would do. Onto a bag in a window: go into that bag; onto a
     /// window: into its container where it was dropped; onto the paperdoll: be worn. None if
     /// (x, y) isn't over a window (it goes onto the map).
@@ -275,6 +331,9 @@ impl Windows {
             Hit::Window(i) => &self.wins[i],
             Hit::Gauge => return Some(Drop::Nowhere),
         };
+        if self.grid_hit(gd, art, world, w, x, y).is_some() {
+            return Some(Drop::Into(w.item, STOW_AT)); // (onto its grid: into the bag)
+        }
         if w.gump == PAPERDOLL {
             return Some(Drop::Wear);
         }
@@ -295,6 +354,10 @@ impl Windows {
             return Some(Hit::Gauge); // (on top of the windows)
         }
         for (i, w) in self.wins.iter().enumerate().rev() {
+            // Its grid is drawn over it: a thing in a cell, or the grid itself (as the window).
+            if let Some(on) = self.grid_hit(gd, art, world, w, x, y) {
+                return Some(on.map_or(Hit::Window(i), Hit::Item));
+            }
             for id in w.contents(gd, world, self.editor).into_iter().rev() {
                 let Some(r) = self.item_rect(gd, art, world, id) else { continue };
                 let Some(it) = world.get(id) else { continue };
@@ -346,6 +409,58 @@ impl Windows {
                 let (x, y) = look.at;
                 canvas.blit(&sp, x * s - sp.xoff, y * s - sp.yoff);
             }
+            if let Some((r, cells)) = self.grid_of(gd, art, world, w) {
+                let ss = s as u32;
+                text::block(canvas, ss, r, GRID_BACK);
+                // (Every cell of its rows, the empty ones too.)
+                for i in 0..(r[3] - 2 * GRID_PAD) / GRID_CELL * GRID_COLS {
+                    let c = [r[0] + GRID_PAD + i % GRID_COLS * GRID_CELL, r[1] + GRID_PAD + i / GRID_COLS * GRID_CELL];
+                    text::block(canvas, ss, [c[0], c[1], GRID_CELL, GRID_CELL], GRID_EDGE);
+                    text::block(canvas, ss, [c[0] + 1, c[1] + 1, GRID_CELL - 2, GRID_CELL - 2], GRID_CELL_BACK);
+                }
+                for (id, c) in cells {
+                    let Some(it) = world.get(id) else { continue };
+                    let flip = it.flags & u8engine::world::item_flag::FLIPPED != 0;
+                    let Some(sp) = cache.get(gd, it.shape, it.frame, flip) else { continue };
+                    let inner = [(c[0] + 2) * s, (c[1] + 2) * s, (c[2] - 4) * s, (c[3] - 4) * s];
+                    blit_fit(canvas, &sp, inner);
+                }
+            }
+        }
+    }
+}
+
+/// Draw `sp` inside the box `r` ([x, y, w, h], canvas pixels): centred, made smaller (never
+/// bigger) to fit, its pixels blended by their alpha as `Canvas::blit` does.
+fn blit_fit(canvas: &mut Canvas, sp: &u8render::Sprite, r: [i32; 4]) {
+    let (sw, sh) = (sp.w as i32, sp.h as i32);
+    if sw == 0 || sh == 0 {
+        return;
+    }
+    let f = (r[2] as f32 / sw as f32).min(r[3] as f32 / sh as f32).min(1.0);
+    let (dw, dh) = (((sw as f32 * f).round() as i32).max(1), ((sh as f32 * f).round() as i32).max(1));
+    let (x0, y0) = (r[0] + (r[2] - dw) / 2, r[1] + (r[3] - dh) / 2);
+    let (cw, ch) = (canvas.w as i32, canvas.h as i32);
+    for dy in 0..dh {
+        let (py, sy) = (y0 + dy, ((dy as f32 + 0.5) / f) as i32);
+        if !(0..ch).contains(&py) || sy >= sh {
+            continue;
+        }
+        for dx in 0..dw {
+            let (px, sx) = (x0 + dx, ((dx as f32 + 0.5) / f) as i32);
+            if !(0..cw).contains(&px) || sx >= sw {
+                continue;
+            }
+            let s = ((sy * sw + sx) * 4) as usize;
+            let a = sp.rgba[s + 3] as u16;
+            if a == 0 {
+                continue;
+            }
+            let d = ((py * cw + px) * 4) as usize;
+            for k in 0..3 {
+                canvas.px[d + k] = ((sp.rgba[s + k] as u16 * a + canvas.px[d + k] as u16 * (255 - a)) / 255) as u8;
+            }
+            canvas.px[d + 3] = (a + canvas.px[d + 3] as u16 * (255 - a) / 255) as u8;
         }
     }
 }
@@ -401,6 +516,56 @@ mod tests {
         assert!(worn.windows(2).all(|w| w[0] > w[1]), "weapon first, shield last: {slots:?}");
         assert_eq!(worn.last(), Some(&(Slot::Shield as i32)));
         assert!(slots[worn.len()..].iter().all(Option::is_none), "the pack after: {slots:?}");
+    }
+
+    /// An open bag shows a grid of what's in it beside its window (ours): each thing in a cell,
+    /// picked there as in the bag; a drop on the grid goes into the bag; none with it off, nor
+    /// for the paperdoll. With `U8_SHOTS` set, the picture is written there as PPM.
+    #[test]
+    #[ignore] // needs U8 data
+    fn a_bags_grid_shows_and_picks_what_is_in_it() {
+        let Ok(dir) = std::env::var("U8_DATA") else { return };
+        let gd = GameData::load_fixed(std::path::Path::new(&dir)).unwrap();
+        let mut art = crate::art::GumpArt::load(std::path::Path::new(&dir), &gd.palette).unwrap();
+        let mut world = World::build(&gd, 0);
+        let container = u8data::typeflag::family::CONTAINER;
+        let bag_shape = (1..2048).find(|&s| gd.typeflags.get(s).family == container && gd.shapes.frame(s, 0).is_some());
+        let bag = world.add(&gd, u8data::map::Item { shape: bag_shape.unwrap(), ..Default::default() }, false);
+        let things: Vec<ObjId> = (100..2048u32)
+            .filter(|&s| gd.typeflags.get(s).family != container && gd.shapes.frame(s, 0).is_some_and(|f| f.width > 4))
+            .step_by(37)
+            .take(6)
+            .map(|shape| {
+                let t = world.add(&gd, u8data::map::Item { shape, ..Default::default() }, false);
+                world.move_inside(&gd, t, bag, (10, 10));
+                t
+            })
+            .collect();
+        let (vw, vh) = (320u32, 200u32);
+        let mut w = Windows { grid: true, view: (vw as i32, vh as i32), ..Default::default() };
+        w.open(&art, bag, 2, None, (vw, vh));
+        let cells = w.grid_cells(&gd, &art, &world);
+        assert_eq!(cells.len(), things.len(), "a cell for each thing");
+        let (_, c) = cells[cells.len() - 1];
+        let (x, y) = (c[0] + c[2] / 2, c[1] + c[3] / 2);
+        assert_eq!(w.hit(&gd, &art, &world, x, y), Some(Hit::Item(cells[cells.len() - 1].0)), "picked from its cell");
+        assert!(world.contents(bag).contains(&cells[0].0));
+        assert_eq!(
+            w.drop_target(&gd, &art, &world, c[0] - 1, c[1] + 1, 0).map(|d| matches!(d, Drop::Into(b, _) if b == bag)),
+            Some(true)
+        );
+        let mut px = vec![0u8; (vw * vh * 4) as usize];
+        let mut canvas = Canvas::new(&mut px, vw, vh);
+        art.set_style(1, false);
+        let mut cache = SpriteCache::unscaled();
+        w.draw(&mut canvas, &mut art, &gd, &world, &mut cache, |_, _, _, _, _| {});
+        if let Ok(out) = std::env::var("U8_SHOTS") {
+            let mut ppm = format!("P6 {vw} {vh} 255\n").into_bytes();
+            px.chunks(4).for_each(|p| ppm.extend(&p[..3]));
+            std::fs::write(format!("{out}/bag_grid.ppm"), ppm).unwrap();
+        }
+        w.grid = false;
+        assert!(w.grid_cells(&gd, &art, &world).is_empty(), "off: no grid");
     }
 
     /// A bag's window opens beside the window it's in when there's room that covers no other

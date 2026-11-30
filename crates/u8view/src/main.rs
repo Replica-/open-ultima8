@@ -202,6 +202,10 @@ struct App {
     stats_pressed: bool,
     /// The Avatar's STR, INT, DEX, hits and mana when last drawn.
     stats_seen: Option<[i16; 5]>,
+    /// Everyone's hit points when last drawn (folded into one number), and the most each person
+    /// on the map has been seen with, by the shape they had (for the health bars).
+    hp_seen: u64,
+    full_hp: std::collections::HashMap<ObjId, (u32, i16)>,
     last_win_click: Option<(ObjId, Instant)>,
     /// The item under the mouse when the left button went down, and the item being carried by
     /// the mouse once that press became a drag.
@@ -343,6 +347,8 @@ impl App {
             win_drag: None,
             stats_pressed: false,
             stats_seen: None,
+            hp_seen: 0,
+            full_hp: Default::default(),
             last_win_click: None,
             press_item: None,
             item_drag: None,

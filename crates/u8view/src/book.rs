@@ -268,6 +268,9 @@ impl App {
             }
             SpeechFont => ("Speech text", if self.ui.as_ref()?.typed() { "enhanced" } else { "original" }.into()),
             SpeechSize => ("Text size", ui::SPEECH_SIZES[self.ui.as_ref()?.speech_size].0.into()),
+            HealthBars => ("Health bars", on(self.settings.health_bars)),
+            Vitals => ("Hits and mana", if self.settings.vitals { "shown" } else { "hidden" }.into()),
+            ItemGrid => ("Bag grid", on(self.settings.item_grid)),
             Cutaway => ("See inside buildings", on(v.cutaway)),
             Roofs => ("Roofs", if v.opts.roofs { "shown" } else { "hidden" }.into()),
             Follow => ("Camera", if v.follow { "on the Avatar" } else { "free" }.into()),
@@ -355,6 +358,16 @@ impl App {
                         _ => ui.set_speech(on, by(n as f32, 1.0, 0.0, (ui::SPEECH_SIZES.len() - 1) as f32) as usize),
                     }
                 }
+            }
+            // (Kept in `settings` itself, so written here: `keep_settings` sees no change.)
+            HealthBars | Vitals | ItemGrid => {
+                let st = &mut self.settings;
+                flip(match s {
+                    HealthBars => &mut st.health_bars,
+                    Vitals => &mut st.vitals,
+                    _ => &mut st.item_grid,
+                });
+                st.save();
             }
             Cutaway => flip(&mut v.cutaway),
             Roofs => flip(&mut v.opts.roofs),
