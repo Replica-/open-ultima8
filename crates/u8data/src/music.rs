@@ -142,10 +142,19 @@ pub const MT32_TO_GM: [u8; 128] = [
     47, 117, 127, 118, 118, 116, 115, 119, 115, 112, 55, 124, 123, 0, 14, 117, //
 ];
 
-/// Plays decoded XMIDI through a SoundFont synth (pure Rust, no system audio needed).
+/// What makes the sound: a General MIDI SoundFont (the MT-32's programs mapped across), or the
+/// emulated Sound Blaster FM chip with the game's own instruments, as in DOS.
+#[cfg(feature = "synth")]
+enum Engine {
+    SoundFont(Box<rustysynth::Synthesizer>),
+    Fm(Box<crate::fm::FmSynth>),
+}
+
+/// Plays decoded XMIDI through a synth (pure Rust apart from the FM chip's C; no system audio
+/// needed).
 #[cfg(feature = "synth")]
 pub struct Sequencer {
-    synth: rustysynth::Synthesizer,
+    synth: Engine,
     events: Vec<Event>,
     pos: usize,
     /// Current song time in ticks (fractional).
@@ -164,19 +173,39 @@ impl Sequencer {
         let synth =
             rustysynth::Synthesizer::new(&std::sync::Arc::new(sf), &rustysynth::SynthesizerSettings::new(rate as i32))
                 .map_err(|e| bad(&e))?;
-        Ok(Self { synth, events: vec![], pos: 0, tick: 0.0, rate, looping: true })
+        Ok(Self::with(Engine::SoundFont(Box::new(synth)), rate))
+    }
+
+    /// The Sound Blaster's FM chip, with the game's FM instruments (see [`crate::fm`]).
+    pub fn fm(library: crate::fm::Library, rate: u32) -> Self {
+        Self::with(Engine::Fm(Box::new(crate::fm::FmSynth::new(library, rate))), rate)
+    }
+
+    fn with(synth: Engine, rate: u32) -> Self {
+        Self { synth, events: vec![], pos: 0, tick: 0.0, rate, looping: true }
+    }
+
+    /// Is it the FM chip (else a SoundFont)?
+    pub fn is_fm(&self) -> bool {
+        matches!(self.synth, Engine::Fm(_))
     }
 
     /// Start a song from the beginning (empty = silence).
     pub fn play(&mut self, events: Vec<Event>) {
-        self.synth.reset();
+        match &mut self.synth {
+            Engine::SoundFont(s) => s.reset(),
+            Engine::Fm(s) => s.reset(),
+        }
         self.events = events;
         self.pos = 0;
         self.tick = 0.0;
     }
 
     pub fn set_volume(&mut self, v: f32) {
-        self.synth.set_master_volume(v);
+        match &mut self.synth {
+            Engine::SoundFont(s) => s.set_master_volume(v),
+            Engine::Fm(s) => s.set_volume(v),
+        }
     }
 
     pub fn finished(&self) -> bool {
@@ -184,10 +213,22 @@ impl Sequencer {
     }
 
     fn send(&mut self, e: Event) {
-        let (cmd, ch) = ((e.status & 0xF0) as i32, (e.status & 0x0F) as i32);
-        // MT-32 programs → GM (channel 10 is percussion on both).
-        let d1 = if cmd == 0xC0 && ch != 9 { MT32_TO_GM[(e.d1 & 0x7F) as usize] } else { e.d1 };
-        self.synth.process_midi_message(ch, cmd, d1 as i32, e.d2 as i32);
+        let (cmd, ch) = (e.status & 0xF0, e.status & 0x0F);
+        match &mut self.synth {
+            Engine::SoundFont(s) => {
+                // MT-32 programs → GM (channel 10 is percussion on both).
+                let d1 = if cmd == 0xC0 && ch != 9 { MT32_TO_GM[(e.d1 & 0x7F) as usize] } else { e.d1 };
+                s.process_midi_message(ch as i32, cmd as i32, d1 as i32, e.d2 as i32);
+            }
+            Engine::Fm(s) => s.midi(ch as usize, cmd, e.d1, e.d2),
+        }
+    }
+
+    fn note_off_all(&mut self) {
+        match &mut self.synth {
+            Engine::SoundFont(s) => s.note_off_all(false),
+            Engine::Fm(s) => s.note_off_all(),
+        }
     }
 
     /// Fill stereo buffers, firing events on time; loops the song if `looping`.
@@ -201,12 +242,15 @@ impl Sequencer {
                 self.pos += 1;
             }
             if self.looping && !self.events.is_empty() && self.finished() {
-                self.synth.note_off_all(false);
+                self.note_off_all();
                 self.pos = 0;
                 self.tick = 0.0;
             }
             let n = BLOCK.min(left.len() - i);
-            self.synth.render(&mut left[i..i + n], &mut right[i..i + n]);
+            match &mut self.synth {
+                Engine::SoundFont(s) => s.render(&mut left[i..i + n], &mut right[i..i + n]),
+                Engine::Fm(s) => s.render(&mut left[i..i + n], &mut right[i..i + n]),
+            }
             self.tick += n as f64 * ticks_per_sample;
             i += n;
         }

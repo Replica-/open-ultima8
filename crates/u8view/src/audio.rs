@@ -150,6 +150,18 @@ fn background(sfx: u16, looping: bool) -> bool {
 fn sfx_level(sfx: u16, script: Option<f32>, looping: bool, ambience: f32) -> f32 {
     script.unwrap_or(1.0) * if background(sfx, looping) { AMBIENT * ambience } else { 1.0 }
 }
+/// The music's player: on the FM chip with the game's instruments (`fm`, if MUSIC.FLX has
+/// them), else through the SoundFont; either way the other if the one wanted can't be had.
+fn sequencer(music: Option<&Flex>, soundfont: Option<&Path>, fm: bool, rate: u32) -> Option<music::Sequencer> {
+    let chip = || Some(music::Sequencer::fm(u8data::fm::Library::from_music(music?)?, rate));
+    let font = || music::Sequencer::new(soundfont?, rate).map_err(|e| eprintln!("SoundFont not used: {e}")).ok();
+    if fm {
+        chip().or_else(font)
+    } else {
+        font().or_else(chip)
+    }
+}
+
 const COMBAT_SONG: usize = 98;
 const FANFARE_SONG: usize = 109;
 const DEATH_SONG: usize = 44;
@@ -171,8 +183,12 @@ pub struct Audio {
     pub sfx_on: bool,
     /// Footsteps heard (Settings: Footsteps).
     pub steps_on: bool,
-    /// A SoundFont was found (music can play).
+    /// Music can play (the FM chip with the game's instruments, or a SoundFont found).
     pub music_ready: bool,
+    /// The music as a Sound Blaster plays it (the FM chip; Settings: Music sound), else through
+    /// the SoundFont, if one was found.
+    pub fm: bool,
+    soundfont: Option<PathBuf>,
     /// Fighting (or dead): the combat music holds, the game's songs wait.
     combat: bool,
     /// Script-set volume per effect.
@@ -197,19 +213,20 @@ impl Audio {
             .map(|e| e.ancestors().skip(1).take(4).map(PathBuf::from).collect())
             .unwrap_or_default();
         near.extend(crate::settings::dir());
-        match music::find_soundfont(data, &near) {
-            Some(sf) => match music::Sequencer::new(&sf, rate) {
-                Ok(seq) => {
-                    eprintln!("music: {} songs, SoundFont {}, {rate} Hz", songs.len(), sf.display());
-                    mix.lock().unwrap().seq = Some(seq);
-                }
-                Err(e) => eprintln!("music disabled: {e}"),
-            },
-            None => eprintln!(
-                "music disabled: no SoundFont: put a General MIDI .sf2 in the game folder, next to the program or in {} (Fedora: `sudo dnf install fluid-soundfont-gm`), or set U8_SOUNDFONT=/path/to/GM.sf2",
-                crate::settings::dir().map_or("the settings folder".into(), |d| d.display().to_string())
+        let soundfont = music::find_soundfont(data, &near);
+        // (The FM chip to start with, as DOS on a Sound Blaster; the setting may change it.)
+        let seq = sequencer(music.as_ref(), soundfont.as_deref(), true, rate);
+        match &seq {
+            Some(s) if s.is_fm() => eprintln!("music: {} songs, Sound Blaster FM, {rate} Hz", songs.len()),
+            Some(_) => eprintln!(
+                "music: {} songs, SoundFont {}, {rate} Hz",
+                songs.len(),
+                soundfont.as_ref().unwrap().display()
             ),
+            None => eprintln!("music disabled: no FM instruments in SOUND/MUSIC.FLX and no SoundFont"),
         }
+        let fm = seq.as_ref().is_some_and(|s| s.is_fm());
+        mix.lock().unwrap().seq = seq;
         let effects = Bank::open(u8data::find_file(data, "SOUND/SOUND.FLX").ok());
         if effects.is_none() {
             eprintln!("sound effects disabled: no SOUND/SOUND.FLX");
@@ -225,6 +242,8 @@ impl Audio {
         let music_ready = mix.lock().unwrap().seq.is_some();
         Ok(Self {
             music_ready,
+            fm,
+            soundfont,
             _stream: stream,
             mix,
             rate,
@@ -250,6 +269,24 @@ impl Audio {
     }
 
     // --- music ---
+
+    /// The music as a Sound Blaster plays it (`fm`), or through the SoundFont: the song playing
+    /// starts again on the other. (Without what it needs, it stays as it is.)
+    pub fn set_fm(&mut self, fm: bool) {
+        if fm == self.fm {
+            return;
+        }
+        let Some(seq) = sequencer(self.music.as_ref(), self.soundfont.as_deref(), fm, self.rate) else { return };
+        if seq.is_fm() != fm {
+            return; // (the other isn't there: no SoundFont, or no FM instruments)
+        }
+        self.fm = fm;
+        self.mixer().seq = Some(seq);
+        self.music_ready = true;
+        if !self.off {
+            self.play(self.current);
+        }
+    }
 
     /// Play song `i` of `songs` (None = stop).
     pub fn play(&mut self, i: Option<usize>) {

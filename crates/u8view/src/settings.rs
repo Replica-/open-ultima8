@@ -58,6 +58,8 @@ pub struct Settings {
     pub item_grid: bool,
     /// The small map in the top-right corner (ours).
     pub minimap: bool,
+    /// The music as a Sound Blaster plays it (the FM chip), else through a SoundFont.
+    pub fm_music: bool,
 }
 
 impl Default for Settings {
@@ -95,6 +97,7 @@ impl Default for Settings {
             vitals: true,
             item_grid: true,
             minimap: true,
+            fm_music: true,
         }
     }
 }
@@ -161,6 +164,7 @@ impl Settings {
                 "vitals" => s.vitals = on,
                 "item_grid" => s.item_grid = on,
                 "minimap" => s.minimap = on,
+                "fm_music" => s.fm_music = on,
                 _ => {}
             }
         }
@@ -180,7 +184,7 @@ impl Settings {
              version = 2\nupscaler = {}\nscale = {}\nzoom = {:.2}\nclassic_text = {}\nmusic = {}\neffects = {}\nfootsteps = {}\nvolume = {:.1}\nambience = {:.1}\n\
              cutaway = {}\nsmooth_camera = {}\nfullscreen = {}\nleft_handed = {}\ngamma = {:.1}\ncolour_fix = {}\ncheats = {}\nrestored = {}\n\
              discord = {}\ndata = {}\nfinished = {}\npad = {}\npad_speed = {:.1}\npad_deadzone = {:.2}\nswap_sticks = {}\ntouch_buttons = {}\nlanguage = {}\n\
-             speech_font = {}\nspeech_size = {}\nhealth_bars = {}\nvitals = {}\nitem_grid = {}\nminimap = {}\n",
+             speech_font = {}\nspeech_size = {}\nhealth_bars = {}\nvitals = {}\nitem_grid = {}\nminimap = {}\nfm_music = {}\n",
             self.upscaler,
             self.scale,
             self.zoom,
@@ -212,7 +216,8 @@ impl Settings {
             self.health_bars,
             self.vitals,
             self.item_grid,
-            self.minimap
+            self.minimap,
+            self.fm_music
         )
     }
 
@@ -275,6 +280,7 @@ mod tests {
             health_bars: false,
             item_grid: false,
             minimap: false,
+            fm_music: false,
             ..Default::default()
         };
         assert_eq!(Settings::parse(&s.to_text()), s);

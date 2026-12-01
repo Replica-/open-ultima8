@@ -7,8 +7,10 @@ license.workspace = true
 [dependencies]
 thiserror = "2"
 rustysynth = { version = "1.3", optional = true }
+# The music as a Sound Blaster plays it: Nuked-OPL3 (pure Rust), the Yamaha FM chip (fm.rs).
+nuked-opl3 = { version = "0.1.0", optional = true }
 
 [features]
 default = ["synth"]
-# SoundFont playback of the decoded music (music::Sequencer).
-synth = ["dep:rustysynth"]
+# Playback of the decoded music (music::Sequencer): through a SoundFont, or the emulated FM chip.
+synth = ["dep:rustysynth", "dep:nuked-opl3"]

@@ -17,6 +17,8 @@ pub enum Setting {
     SmoothCamera,
     FrameTime,
     Music,
+    /// The music on the FM chip (as a Sound Blaster) or through a SoundFont (ours).
+    MusicSound,
     Volume,
     Song,
     Effects,
@@ -60,7 +62,7 @@ pub const ON_TAB: [&[Setting]; 4] = {
     use Setting::*;
     [
         &[Upscaler, Scale, Zoom, Fullscreen, Brightness, ColourFix, SmoothCamera, FrameTime],
-        &[Music, Volume, Song, Effects, Footsteps, Ambience],
+        &[Music, MusicSound, Volume, Song, Effects, Footsteps, Ambience],
         &[Buttons, Pad, PadSpeed, Deadzone, SwapSticks, TouchButtons],
         &[
             TextStyle, SpeechFont, SpeechSize, HealthBars, Vitals, ItemGrid, Minimap, Cutaway, Roofs, Follow, Cheats,
@@ -428,7 +430,7 @@ mod tests {
         for (i, s) in all.iter().enumerate() {
             assert!(!all[i + 1..].contains(s), "{s:?} twice");
         }
-        assert_eq!(all.len(), 35);
+        assert_eq!(all.len(), 36);
     }
 
     /// The keys: up and down choose, left and right change (stopping at the ends), Enter goes on

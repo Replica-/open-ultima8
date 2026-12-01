@@ -83,10 +83,17 @@ fn music(a: &Args) -> Result<()> {
     let song = songs.iter().find(|s| s.name == want).ok_or_else(|| anyhow!("no song {want:?}; try `music list`"))?;
     let events =
         music::parse_xmidi(flex.get(song.index).unwrap_or(&[]), 0).ok_or_else(|| anyhow!("couldn't decode {want}"))?;
-    let sf = music::find_soundfont(a.data(), &[])
-        .ok_or_else(|| anyhow!("no SoundFont found; set U8_SOUNDFONT=/path/to/GM.sf2"))?;
     let rate = 44100u32;
-    let mut seq = music::Sequencer::new(&sf, rate)?;
+    // `fm`: as a Sound Blaster plays it (the game's FM instruments on the emulated OPL chip).
+    let fm = a.get(5, "") == "fm";
+    let (mut seq, with) = if fm {
+        let lib = u8data::fm::Library::from_music(&flex).ok_or_else(|| anyhow!("MUSIC.FLX has no FM instruments"))?;
+        (music::Sequencer::fm(lib, rate), "the FM chip".to_string())
+    } else {
+        let sf = music::find_soundfont(a.data(), &[])
+            .ok_or_else(|| anyhow!("no SoundFont found; set U8_SOUNDFONT=/path/to/GM.sf2"))?;
+        (music::Sequencer::new(&sf, rate)?, sf.display().to_string())
+    };
     seq.looping = false;
     seq.play(events);
     let secs: u32 = a.num(4, "30", "seconds")?;
@@ -96,7 +103,7 @@ fn music(a: &Args) -> Result<()> {
     let out = a.get(3, "music.wav");
     std::fs::write(&out, wav(&l, &r, rate))?;
     let peak = l.iter().chain(&r).fold(0f32, |m, v| m.max(v.abs()));
-    say!("wrote {out}: {} {secs}s with {} (peak {peak:.2})", song.name, sf.display());
+    say!("wrote {out}: {} {secs}s with {with} (peak {peak:.2})", song.name);
     Ok(())
 }
 

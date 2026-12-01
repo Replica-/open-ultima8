@@ -3,6 +3,8 @@
 pub mod anim;
 pub mod credits;
 pub mod flex;
+#[cfg(feature = "synth")]
+pub mod fm;
 pub mod font;
 pub mod lang;
 pub mod map;

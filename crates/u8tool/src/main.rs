@@ -41,7 +41,8 @@ const USAGE: &str = "usage: u8tool <data-dir> <command>
   uc live <map> [ticks] [walk=DIR] [at=x,y,z] [save=N] [write=N]
                                              play headless: eggs, fast area and scripts run; prints what happens
                                              (write=N saves the result to slot N)
-  music [name|list] [out.wav] [seconds]      render a song to WAV with a GM SoundFont ($U8_SOUNDFONT)
+  music [name|list] [out.wav] [seconds] [fm] render a song to WAV with a GM SoundFont ($U8_SOUNDFONT),
+                                             or `fm`: on the FM chip, as a Sound Blaster plays it
   sfx list | sfx <n|name> [out.wav]          sound effects (SOUND.FLX)
   speech <shape> list | speech <shape> <n> [out.wav]   spoken lines (SOUND/E<shape>.FLX)
 scale: 1 = original, N = xBRZ N× (2–6 native), nN = nearest N× (e.g. n3)
