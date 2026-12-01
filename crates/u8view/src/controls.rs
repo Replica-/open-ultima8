@@ -83,7 +83,14 @@ impl App {
                 a.stop_speech();
             }
         }
-        self.use_thing(id);
+        if self.windows.items().contains(&AVATAR) && self.wearable(id) {
+            // With the paperdoll open, a click puts it on (ours: as dropping it on the paperdoll).
+            if let Err(why) = self.game.equip(id) {
+                self.notice(why);
+            }
+        } else {
+            self.use_thing(id);
+        }
         self.hover = Some((id, Instant::now(), true)); // (no description over what was just used)
         self.dirty = true;
     }
@@ -113,6 +120,17 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// Is `id` something to wear or wield not worn yet (a weapon, armour, a ring…; not a bag,
+    /// which opens, nor someone)?
+    fn wearable(&self, id: ObjId) -> bool {
+        let (gd, w) = (&self.game.data, &self.game.world);
+        let Some(it) = w.get(id) else { return false };
+        it.npc == 0
+            && it.flags & u8engine::world::item_flag::EQUIPPED == 0
+            && !u8engine::equip::holds(gd, w, id)
+            && u8engine::equip::Slot::of(gd, it.shape).is_some()
     }
 
     /// Is `id` out in the world while a script holds the Avatar still (no using or taking it;
@@ -744,6 +762,52 @@ mod tests {
         app.windows.close(chest);
         app.hover(t + HOVER * 3);
         assert!(app.hover.is_none_or(|h| h.0 != id));
+    }
+
+    /// With the paperdoll open, a click on a weapon puts it in the Avatar's hand (what he held
+    /// goes to the backpack); with it shut, the click uses it as ever.
+    #[test]
+    #[ignore]
+    fn a_click_with_the_paperdoll_open_equips() {
+        let Ok(dir) = std::env::var("U8_DATA") else { return };
+        let (mut app, chest, _) = chest_by_the_avatar(&dir);
+        (app.menu, app.film) = (None, None);
+        app.game.set_avatar_name("Avatar");
+        let gd = &app.game.data;
+        let weapon = (1..2048)
+            .find(|&s| {
+                u8engine::equip::Slot::of(gd, s) == Some(u8engine::equip::Slot::Weapon)
+                    && gd.typeflags.get(s).weight > 0
+                    && gd.shapes.frame(s, 0).is_some()
+            })
+            .unwrap();
+        let sword = app.game.world.add(gd, u8data::map::Item { shape: weapon, ..Default::default() }, false);
+        app.game.world.move_inside(&app.game.data, sword, chest, (5, 5));
+        app.windows.grid = true;
+        app.windows.view = (640, 400);
+        let art = app.art.as_ref().unwrap();
+        app.windows.open(art, chest, 2, None, (640, 400));
+        let cell = |app: &App| {
+            let art = app.art.as_ref().unwrap();
+            let g =
+                app.windows.grids(&app.game.data, art, &app.game.world).into_iter().find(|g| g.bag == chest).unwrap();
+            let c = g.cells.iter().find(|c| c.0 == sword).unwrap().1;
+            let s = app.view.scale as f64;
+            ((c[0] + c[2] / 2) as f64 * s, (c[1] + c[3] / 2) as f64 * s)
+        };
+        // The paperdoll shut: a click uses (it stays in the chest).
+        app.mouse = cell(&app);
+        app.click();
+        assert_eq!(app.game.world.container(sword), Some(chest));
+        // Open: a click wields it.
+        let art = app.art.as_ref().unwrap();
+        app.windows.open(art, AVATAR, gumps::PAPERDOLL, None, (640, 400));
+        app.windows.open(art, chest, 2, None, (640, 400)); // (on top)
+        app.mouse = cell(&app);
+        app.click();
+        let it = app.game.world.get(sword).unwrap();
+        assert_eq!(app.game.world.container(sword), Some(AVATAR), "in his hand");
+        assert!(it.flags & u8engine::world::item_flag::EQUIPPED != 0);
     }
 
     /// A chest the Avatar carries (in his backpack) has "Take all" too: what's in it comes out
