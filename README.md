@@ -91,8 +91,10 @@ FluidR3_GM). Windows and macOS don't come with one: put the `.sf2` in the game f
 the program (or the `.app`), or in the settings folder (`%APPDATA%\open-ultima8` on Windows,
 `~/.config/open-ultima8` elsewhere); macOS's `~/Library/Audio/Sounds/Banks` works too. On Linux
 the usual system places are searched (Fedora: `sudo dnf install fluid-soundfont-gm`), and
-`$U8_SOUNDFONT` points at one anywhere. Without one the game says so and plays without music;
-sound effects and voices need nothing extra.
+`$U8_SOUNDFONT` points at one anywhere. The songs are General MIDI, as DOS sends them to a GM
+card (and GOG's DOSBox to Windows' own synth). Without a SoundFont, or with Settings → Sound →
+Music sound on "Sound Blaster FM", they play as on a Sound Blaster instead: the game's own FM
+instruments on an emulated OPL chip. Sound effects and voices need nothing extra.
 
 **Other languages.** A German, French or Spanish install plays in its own language: its
 scripts (all the words), the intro's subtitles, the credits and its speech, wherever it has
@@ -306,7 +308,7 @@ monsters, jumping and climbing, music, sound and voices, the intro and ending fi
 | Magic: Necromancy (the Key of the Necromancer makes spells from reagents in a bag), Theurgy's foci, Sorcery's charged foci, Thaumaturgy, spell scrolls, the recall item, all run by the game's own scripts; a tester's save and the original's cheat menu to try them (see Testing saves) | ✅ |
 | Hanging from ledges (a jump that falls short catches the edge: towards it pulls up, away lets go); walking or jumping off an edge falls (not steered on the way down); a fall that hurts 6+ knocks the Avatar flat; it falls back, gets up and looks about, dazed | ✅ |
 | The films (STATIC/EINTRO.SKF before a new game and from the menu, ENDGAME.SKF when the game is won and from the menu): pictures, fades, music, effects, the Guardian's lines with subtitles; any key or click skips | ✅ |
-| Music: MUSIC.FLX XMIDI → MT-32→GM map → SoundFont synth | ✅ |
+| Music: MUSIC.FLX XMIDI (General MIDI) → SoundFont synth, or the game's FM instruments on an emulated OPL chip | ✅ |
 | Sound effects (SOUND.FLX, Sonarc) placed in the world; ambient loops (fires, wind) | ✅ |
 | Things fly and fall (thrown, knocked over, dropped): bouncing off walls and floors, settling on tables; people falling far are hurt; explosions burst, bang and hurt what's near, oil flasks go up together | ✅ |
 | Credits and quotes (main menu) scrolling to their music, as the original lays them out; the quit question | ✅ |
@@ -414,7 +416,7 @@ u8tool U8 uc dis 68 use                 # disassemble a door's "use" script
 u8tool U8 uc run 40 s 68 use            # run it headless on the nearest door
 u8tool U8 uc live 40 600 walk=3         # play headless for 600 ticks
 u8tool U8 film intro 20,45 still        # stills of a film, with subtitles
-u8tool U8 music tenebrae out.wav 60     # render a song (needs a SoundFont)
+u8tool U8 music tenebrae out.wav 60     # render a song (needs a SoundFont; add `fm` for the FM chip)
 u8tool U8 sfx list                      # sound effects (sfx 7 out.wav exports one)
 u8tool U8 speech 80 list                # recorded lines (speech 80 0 out.wav)
 ```

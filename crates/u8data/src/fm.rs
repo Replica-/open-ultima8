@@ -2,7 +2,7 @@
 //! OPL FM chip (Nuked-OPL3, in its OPL2 mode), driven the way the Miles AIL AdLib driver the
 //! game ships (SOUND/A16SBFM.DLL) drives it, with the game's own FM instruments (MUSIC.FLX
 //! entry 259, AIL's "global timbre library" — the SAMPLE.AD format). So it sounds as it does in
-//! DOS (and DOSBox) on a Sound Blaster, not as the MT-32's instruments guessed at in General MIDI.
+//! DOS (and DOSBox) on a Sound Blaster set up as the music card.
 //!
 //! The driver as ScummVM's `MidiDriver_Miles_AdLib` describes it: nine two-operator voices;
 //! a program change picks the instrument (bank, patch) from the library, the bank set by XMIDI

@@ -58,7 +58,8 @@ pub struct Settings {
     pub item_grid: bool,
     /// The small map in the top-right corner (ours).
     pub minimap: bool,
-    /// The music as a Sound Blaster plays it (the FM chip), else through a SoundFont.
+    /// The music as a Sound Blaster plays it (the FM chip), else General MIDI through a SoundFont
+    /// (as the GOG install sends it: its music card is "General MIDI MPU-401").
     pub fm_music: bool,
 }
 
@@ -97,7 +98,7 @@ impl Default for Settings {
             vitals: true,
             item_grid: true,
             minimap: true,
-            fm_music: true,
+            fm_music: false,
         }
     }
 }
@@ -280,7 +281,7 @@ mod tests {
             health_bars: false,
             item_grid: false,
             minimap: false,
-            fm_music: false,
+            fm_music: true,
             ..Default::default()
         };
         assert_eq!(Settings::parse(&s.to_text()), s);

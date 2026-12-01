@@ -241,7 +241,7 @@ impl App {
                 ("Music", if a.music_ready { on(a.music_on()) } else { "none to play".into() })
             }
             #[cfg(feature = "audio")]
-            MusicSound => ("Music sound", if audio?.fm { "Sound Blaster (as DOS)" } else { "SoundFont" }.into()),
+            MusicSound => ("Music sound", if audio?.fm { "Sound Blaster FM" } else { "General MIDI" }.into()),
             #[cfg(feature = "audio")]
             Volume => ("Music volume", tenths(audio?.volume)),
             #[cfg(feature = "audio")]

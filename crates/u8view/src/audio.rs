@@ -214,8 +214,9 @@ impl Audio {
             .unwrap_or_default();
         near.extend(crate::settings::dir());
         let soundfont = music::find_soundfont(data, &near);
-        // (The FM chip to start with, as DOS on a Sound Blaster; the setting may change it.)
-        let seq = sequencer(music.as_ref(), soundfont.as_deref(), true, rate);
+        // (General MIDI through the SoundFont to start with, as DOS sends it to a GM card, or the
+        // FM chip without one; the setting may change it.)
+        let seq = sequencer(music.as_ref(), soundfont.as_deref(), false, rate);
         match &seq {
             Some(s) if s.is_fm() => eprintln!("music: {} songs, Sound Blaster FM, {rate} Hz", songs.len()),
             Some(_) => eprintln!(

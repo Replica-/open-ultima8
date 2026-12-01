@@ -130,20 +130,16 @@ pub fn parse_xmidi(d: &[u8], n: usize) -> Option<Vec<Event>> {
     Some(out)
 }
 
-/// Roland MT-32 → General MIDI program map (U8's music targets the MT-32).
-pub const MT32_TO_GM: [u8; 128] = [
-    0, 1, 0, 2, 4, 4, 5, 3, 16, 17, 18, 16, 16, 19, 20, 21, //
-    6, 6, 6, 7, 7, 7, 8, 112, 62, 62, 63, 63, 38, 38, 39, 39, //
-    88, 95, 52, 98, 97, 99, 14, 54, 102, 96, 53, 102, 81, 100, 14, 80, //
-    48, 48, 49, 45, 41, 40, 42, 42, 43, 46, 45, 24, 25, 28, 27, 104, //
-    32, 32, 34, 33, 36, 37, 35, 35, 79, 73, 72, 72, 74, 75, 64, 65, //
-    66, 67, 71, 71, 68, 69, 70, 22, 56, 59, 57, 57, 60, 60, 58, 61, //
-    61, 11, 11, 98, 14, 9, 14, 13, 12, 107, 107, 77, 78, 78, 76, 76, //
-    47, 117, 127, 118, 118, 116, 115, 119, 115, 112, 55, 124, 123, 0, 14, 117, //
-];
-
-/// What makes the sound: a General MIDI SoundFont (the MT-32's programs mapped across), or the
-/// emulated Sound Blaster FM chip with the game's own instruments, as in DOS.
+/// What makes the sound: a General MIDI SoundFont, or the emulated Sound Blaster FM chip with the
+/// game's own instruments.
+///
+/// The songs are General MIDI as they are: the installer's music cards are an AdLib, a Sound
+/// Blaster Pro (FM, through A16SBFM.DLL), or a Wave Blaster, a Sound Canvas or "General MIDI
+/// MPU-401 Compatible" (through A16MT32.DLL, Miles' MPU-401 driver, despite its name), and the
+/// programs are an orchestra in GM (49 strings, 52 choir, 47 timpani, 60 horn, 73 flute…). So
+/// they go to the SoundFont unchanged, as DOS sends them to a GM synth (GOG's DOSBox: the
+/// MPU-401 to Windows' own GS synth). (They were once taken for MT-32 programs and mapped to GM:
+/// timpani came out as a square-wave lead, the choir as a viola.)
 #[cfg(feature = "synth")]
 enum Engine {
     SoundFont(Box<rustysynth::Synthesizer>),
@@ -215,11 +211,7 @@ impl Sequencer {
     fn send(&mut self, e: Event) {
         let (cmd, ch) = (e.status & 0xF0, e.status & 0x0F);
         match &mut self.synth {
-            Engine::SoundFont(s) => {
-                // MT-32 programs → GM (channel 10 is percussion on both).
-                let d1 = if cmd == 0xC0 && ch != 9 { MT32_TO_GM[(e.d1 & 0x7F) as usize] } else { e.d1 };
-                s.process_midi_message(ch as i32, cmd as i32, d1 as i32, e.d2 as i32);
-            }
+            Engine::SoundFont(s) => s.process_midi_message(ch as i32, cmd as i32, e.d1 as i32, e.d2 as i32),
             Engine::Fm(s) => s.midi(ch as usize, cmd, e.d1, e.d2),
         }
     }
