@@ -16,7 +16,7 @@ const ZOOM_STEP: f32 = 1.25;
 /// The small map's zoom, its size and its room from the view's top-right corner (interface
 /// pixels).
 pub const SMALL_ZOOM: f32 = 1.0 / 10.0;
-pub const SMALL_SIZE: (i32, i32) = (128, 96);
+pub const SMALL_SIZE: (i32, i32) = (90, 67);
 pub const SMALL_MARGIN: i32 = 4;
 /// Room round the big map for its words (interface pixels).
 pub const BIG_TOP: i32 = 16;
@@ -671,6 +671,16 @@ impl crate::App {
             let y = rc[1] + rc[3] / 2 + ((gy - centre.1) * zoom * s as f32).round() as i32;
             if (rc[0]..rc[0] + rc[2]).contains(&x) && (rc[1]..rc[1] + rc[3]).contains(&y) {
                 crate::objectives::star(canvas, (x, y), s);
+            } else {
+                // Out of view: an arrow at the map's edge pointing its way, from the middle.
+                let (mx, my) = ((rc[0] + rc[2] / 2) as f32, (rc[1] + rc[3] / 2) as f32);
+                let (dx, dy) = (x as f32 - mx, y as f32 - my);
+                let len = (dx * dx + dy * dy).sqrt().max(1.0);
+                let (ux, uy) = (dx / len, dy / len);
+                let inset = 14.0 * s as f32;
+                let (hw, hh) = (rc[2] as f32 / 2.0 - inset, rc[3] as f32 / 2.0 - inset);
+                let t = (hw / ux.abs().max(1e-3)).min(hh / uy.abs().max(1e-3));
+                crate::objectives::arrow(canvas, (mx + ux * t, my + uy * t), (ux, uy), s);
             }
         }
         if let Some(a) = spot.filter(|_| map == here) {
@@ -712,7 +722,6 @@ impl crate::App {
         let Some(spot) = self.avatar_spot() else { return };
         let r = small_rect(view);
         let people = self.people();
-        let goal = self.objective_here();
         let seen = self.maps.seen.remove(&here).unwrap_or_default(); // (put back below)
         let Some(p) = self.maps.picture(&self.game.data, here, here) else {
             self.maps.seen.insert(here, seen);
@@ -722,14 +731,6 @@ impl crate::App {
         let rc = [r[0] * s, r[1] * s, r[2] * s, r[3] * s];
         p.show(canvas, rc, p.spot(spot), SMALL_ZOOM * s as f32, &seen);
         draw_people(canvas, &people, p, &seen, rc, p.spot(spot), SMALL_ZOOM * s as f32, s.max(1));
-        // What to do next: a star where it is, kept to the map's edge if it's further.
-        if let Some(at) = goal {
-            let (c, k) = (p.spot(spot), SMALL_ZOOM * s as f32);
-            let (gx, gy) = p.spot(u8render::project(at.0, at.1, 0));
-            let x = (rc[0] + rc[2] / 2 + ((gx - c.0) * k).round() as i32).clamp(rc[0] + 4 * s, rc[0] + rc[2] - 4 * s);
-            let y = (rc[1] + rc[3] / 2 + ((gy - c.1) * k).round() as i32).clamp(rc[1] + 4 * s, rc[1] + rc[3] - 4 * s);
-            crate::objectives::star(canvas, (x, y), s.max(1));
-        }
         self.maps.seen.insert(here, seen);
         mark(canvas, (rc[0] + rc[2] / 2, rc[1] + rc[3] / 2), s.max(1));
         let Some(ui) = &self.ui else { return };
@@ -871,6 +872,16 @@ mod tests {
                 || px.chunks(4).any(|p| p == gold)
         );
         assert!(px.chunks(4).any(|p| p == gold), "what to do next: a star");
+        // Moved well away from it: an arrow at the edge pointing back.
+        let (keep, zoom) = (app.maps.centre, app.maps.zoom);
+        (app.maps.centre, app.maps.zoom) = ((keep.0 + 3000.0, keep.1 + 2000.0), 1.0);
+        let mut far = vec![0u8; (view.0 * view.1 * 4) as usize];
+        app.draw_big_map(&mut Canvas::new(&mut far, view.0, view.1), 1, view);
+        let gold_at: Vec<usize> =
+            far.chunks(4).enumerate().filter(|(_, p)| *p == gold).map(|(i, _)| i % view.0 as usize).collect();
+        assert!(!gold_at.is_empty(), "an arrow its way");
+        assert!(gold_at.iter().all(|&x| x < view.0 as usize / 3), "at the edge towards it (up and left)");
+        (app.maps.centre, app.maps.zoom) = (keep, zoom);
         ppm(&px, view, "map_big_ingame");
         let z = app.maps.zoom;
         app.map_wheel(2.0);

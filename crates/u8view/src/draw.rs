@@ -172,7 +172,6 @@ impl App {
         self.settings.vitals
             || self.settings.health_bars
             || self.settings.minimap
-            || self.objectives.now.is_some()
             || !self.windows.items().is_empty()
             || self.windows.gauge.is_some()
             || self.item_drag.is_some()
@@ -276,9 +275,6 @@ impl App {
         }
         if self.settings.minimap && self.maps.big.is_none() {
             self.draw_small_map(canvas, ui_ss, (vw, vh));
-        }
-        if self.maps.big.is_none() && !self.ui_blocking() {
-            self.draw_objective(canvas, ui_ss, (vw, vh));
         }
         self.draw_windows(canvas, ui_ss);
         if let (Some(controls::Ghost::Window), Some(it)) =

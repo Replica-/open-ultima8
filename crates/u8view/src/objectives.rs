@@ -2,8 +2,8 @@
 //! (EUSECODE.FLX's named globals: `devonMet`, `nowScion`, `hasHeart`…), each worded only as the
 //! Avatar would know it by then, each with where it leads (a person, found wherever they are; a
 //! thing, by its shape; or an area). The step shown is the one after the furthest done, so one
-//! skipped or done out of order doesn't hold it back. Shown as a line at the top of the screen,
-//! an arrow by the Avatar towards it (on his area), and a mark on the maps.
+//! skipped or done out of order doesn't hold it back. Shown on the big map only (M): a line along
+//! its foot, a gold star where it is, an arrow at the map's edge if that's out of view.
 //!
 //! The steps follow the Ultima Codex's walkthrough, checked against two others.
 use super::*;
@@ -211,40 +211,10 @@ impl App {
     }
 
     /// Where the objective is on the Avatar's area, if it's there (world units).
+    #[cfg(test)]
     pub(super) fn objective_here(&self) -> Option<(i32, i32, i32)> {
         let n = self.objectives.now.as_ref()?;
         (n.area == Some(self.game.world.map())).then_some(n.at).flatten()
-    }
-
-    /// The objective's line at the top of the screen (the area to go to, if it's elsewhere),
-    /// and, on the Avatar's area, an arrow by him towards it, or a mark over it if it's in view.
-    pub(super) fn draw_objective(&mut self, canvas: &mut Canvas, ui_ss: u32, (vw, vh): (u32, u32)) {
-        let (Some(n), Some(ui)) = (self.objectives.now.as_ref(), &self.ui) else { return };
-        let here = self.game.world.map();
-        let mut line = format!("Next: {}", STEPS[n.step].text);
-        if let Some(m) = n.area.filter(|&m| m != here) {
-            line.push_str(&format!(" ({})", presence::place(m)));
-        }
-        let img = draw::small_text(ui, &line, &self.game.data.palette);
-        let (x, y) = ((vw as i32 - img.w as i32) / 2, 4);
-        text::shade(canvas, ui_ss, [x - 4, y - 2, img.w as i32 + 8, img.h as i32 + 4]);
-        text::draw_plain(canvas, ui_ss, &img, x, y);
-        // On this area: a mark over it in view, else an arrow by the Avatar pointing its way.
-        let (Some(at), Some(me)) = (self.objective_here(), self.game.world.get(AVATAR)) else { return };
-        let ((ox, oy), _) = self.world_view();
-        let k = self.view.zoom / self.view.scale as f32;
-        let on_view = |(sx, sy): (i32, i32)| (((sx as f32 - ox) * k), ((sy as f32 - oy) * k));
-        let (tx, ty) = on_view(u8render::project(at.0, at.1, at.2));
-        let (ax, ay) = on_view(u8render::project(me.x, me.y, me.z + 20));
-        let s = ui_ss as i32;
-        if (8.0..vw as f32 - 8.0).contains(&tx) && (24.0..vh as f32 - 8.0).contains(&ty) {
-            star(canvas, ((tx * s as f32) as i32, ((ty - 20.0) * s as f32) as i32), s);
-        } else {
-            let (dx, dy) = (tx - ax, ty - ay);
-            let len = (dx * dx + dy * dy).sqrt().max(1.0);
-            let r = 34.0;
-            arrow(canvas, ((ax + dx / len * r) * s as f32, (ay + dy / len * r) * s as f32), (dx / len, dy / len), s);
-        }
     }
 }
 
@@ -265,7 +235,7 @@ pub(crate) fn star(canvas: &mut Canvas, (x, y): (i32, i32), s: i32) {
 }
 
 /// A gold arrow at `at` (canvas pixels) pointing along `dir` (a unit vector).
-fn arrow(canvas: &mut Canvas, at: (f32, f32), dir: (f32, f32), s: i32) {
+pub(crate) fn arrow(canvas: &mut Canvas, at: (f32, f32), dir: (f32, f32), s: i32) {
     let s = s.max(1) as f32;
     let (len, half) = (12.0 * s, 6.0 * s);
     let (px, py) = (-dir.1, dir.0); // (across it)
