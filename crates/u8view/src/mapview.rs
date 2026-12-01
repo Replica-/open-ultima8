@@ -1,11 +1,14 @@
-//! The map (ours): each area drawn whole from its scenery (FIXED.DAT, as `u8tool map` draws
-//! it), and halved again and again so it shows smooth however small. Big over the game (M):
-//! zoomed with the wheel, dragged about, area to area with the arrows; small in the top-right
-//! corner, round the Avatar.
+//! The map (ours): each area as a plain chart of its ground, not a picture of it. Each piece of
+//! scenery (FIXED.DAT) is a patch of flat colour where it stands, seen from above at ground level
+//! (the game's slant kept, its height not): water blue, grass green, rock grey, earth and wood
+//! brown, by the colour its shape mostly is; walls and tall things darker. Halved again and
+//! again so it shows smooth however small. People are dots over it (red: those who'd fight the
+//! Avatar). Big over the game (M): zoomed with the wheel, dragged about, area to area with the
+//! arrows; small in the top-right corner, round the Avatar.
 use std::collections::HashMap;
 use u8data::GameData;
 use u8engine::world::World;
-use u8render::{Canvas, DrawOpts, Painter, SpriteCache};
+use u8render::Canvas;
 
 /// The big map's zoom (interface pixels to a game pixel): at most, and a wheel notch's step.
 pub const MOST_ZOOM: f32 = 2.0;
@@ -24,6 +27,64 @@ pub const EDGE: [u8; 4] = [92, 76, 52, 255];
 /// Pictures kept (each about 100 MB at its whole size): the Avatar's area and one more.
 const KEEP: usize = 2;
 
+/// Too small to chart (its footprint, world units square: a cup, a coin, a sign) unless it's
+/// this tall (a tree, a pillar).
+const SMALLEST: i32 = 40 * 40;
+const TALL: i32 = 40;
+
+/// The chart's colours, by what a shape mostly looks like.
+const WATER: [u8; 3] = [46, 86, 158];
+const GRASS: [u8; 3] = [72, 126, 58];
+const ROCK: [u8; 3] = [118, 118, 124];
+const EARTH: [u8; 3] = [128, 98, 62];
+const SAND: [u8; 3] = [186, 166, 112];
+const LAVA: [u8; 3] = [196, 72, 36];
+const MAGIC: [u8; 3] = [126, 86, 150];
+
+/// The chart's colour for `shape`'s `frame`: what kind of ground its mean colour says it is
+/// (grey: rock and stone; blue: water; green: grass and leaves; yellow and brown: sand, earth and
+/// wood; red: lava and fire; purple: the strange), its own darkness kept a little. None if it
+/// has no pixels.
+fn ground_colour(gd: &GameData, shape: u32, frame: u32) -> Option<[u8; 3]> {
+    let f = gd.shapes.frame(shape, frame)?;
+    let (mut sum, mut n) = ([0u32; 3], 0u32);
+    for (&p, _) in f.pixels.iter().zip(&f.mask).filter(|(_, &m)| m) {
+        let c = gd.palette.0[p as usize];
+        (0..3).for_each(|k| sum[k] += c[k] as u32);
+        n += 1;
+    }
+    if n == 0 {
+        return None;
+    }
+    let [r, g, b] = sum.map(|s| s as f32 / n as f32);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let sat = if max > 0.0 { (max - min) / max } else { 0.0 };
+    let hue = if max == min {
+        0.0
+    } else if max == r {
+        60.0 * ((g - b) / (max - min)).rem_euclid(6.0)
+    } else if max == g {
+        60.0 * ((b - r) / (max - min) + 2.0)
+    } else {
+        60.0 * ((r - g) / (max - min) + 4.0)
+    };
+    let kind = if sat < 0.16 {
+        ROCK
+    } else {
+        match hue {
+            h if (170.0..260.0).contains(&h) => WATER,
+            h if (70.0..170.0).contains(&h) => GRASS,
+            h if (260.0..330.0).contains(&h) => MAGIC,
+            h if !(15.0..330.0).contains(&h) && sat > 0.5 && max > 120.0 => LAVA,
+            _ if max > 150.0 => SAND,
+            _ => EARTH,
+        }
+    };
+    // (Lighter or darker as the shape itself is, a little: dark rock, pale stone.)
+    let k = 0.75 + 0.5 * (max / 255.0).clamp(0.0, 1.0);
+    Some(kind.map(|v| (v as f32 * k).min(255.0) as u8))
+}
+
 /// One picture, at one size: RGBA, w×h.
 struct Level {
     w: u32,
@@ -39,20 +100,61 @@ pub struct Picture {
 }
 
 impl Picture {
-    /// Draw area `map` (None if it has nothing in it).
+    /// Chart area `map` (None if it has nothing in it).
     pub fn draw(gd: &GameData, map: u16) -> Option<Self> {
-        let mut world = World::build(gd, map);
-        if world.is_empty() {
+        let world = World::build(gd, map);
+        // What's charted: everything shown that isn't someone or something small (a cup, a
+        // coin), low first so what's higher (a floor upstairs, a roof) lies over it.
+        let mut parts: Vec<_> = world
+            .entries()
+            .iter()
+            .filter(|e| e.shown() && !e.traits.actor)
+            .map(|e| (e.bounds(), e.it.shape, e.it.frame))
+            .filter(|(b, ..)| (b.x1 - b.x0) * (b.y1 - b.y0) >= SMALLEST || b.z1 - b.z0 >= TALL)
+            .collect();
+        if parts.is_empty() {
             return None;
         }
-        let mut painter = Painter::new();
-        painter.sync(gd, &mut world, [0; 4]);
-        let b = painter.bounds();
-        let (w, h) = ((b[2] - b[0]).max(1) as u32, (b[3] - b[1]).max(1) as u32);
+        parts.sort_by_key(|(b, ..)| (b.z1, b.x1 + b.y1));
+        // Where it all lies on the map's screen (at ground level).
+        let corners = |b: &u8engine::geom::Bounds| {
+            [(b.x0, b.y0), (b.x1, b.y0), (b.x0, b.y1), (b.x1, b.y1)].map(|(x, y)| u8render::project(x, y, 0))
+        };
+        let mut bb = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
+        for (b, ..) in &parts {
+            for (sx, sy) in corners(b) {
+                bb = [bb[0].min(sx), bb[1].min(sy), bb[2].max(sx), bb[3].max(sy)];
+            }
+        }
+        let (w, h) = ((bb[2] - bb[0] + 1).max(1) as u32, (bb[3] - bb[1] + 1).max(1) as u32);
         let mut px = vec![0u8; (w * h * 4) as usize];
-        let mut canvas = Canvas::new(&mut px, w, h);
-        canvas.fill(SEA);
-        painter.draw(gd, &mut world, &mut SpriteCache::unscaled(), (b[0], b[1]), &mut canvas, DrawOpts::default());
+        px.chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&SEA));
+        let mut colours = HashMap::new();
+        for (b, shape, frame) in &parts {
+            let c = *colours.entry((*shape, *frame)).or_insert_with(|| ground_colour(gd, *shape, *frame));
+            let Some(c) = c else { continue };
+            // Darker for a wall or anything tall (it stands up out of the ground), lighter the
+            // higher its top (a little).
+            let k = if b.z1 - b.z0 >= TALL { 0.7 } else { 1.0 } * (1.0 + (b.z1.clamp(0, 160) as f32 / 800.0));
+            let c = c.map(|v| (v as f32 * k).min(255.0) as u8);
+            // Its footprint: the screen points whose ground spot is inside it.
+            let cs = corners(b);
+            let (x0, x1) = (cs.iter().map(|c| c.0).min().unwrap(), cs.iter().map(|c| c.0).max().unwrap());
+            let (y0, y1) = (cs.iter().map(|c| c.1).min().unwrap(), cs.iter().map(|c| c.1).max().unwrap());
+            for sy in y0..=y1 {
+                for sx in x0..=x1 {
+                    // (Back from the screen to the ground: sx = x/4 - y/4, sy = x/8 + y/8.)
+                    let (gx, gy) = (4 * sy + 2 * sx, 4 * sy - 2 * sx);
+                    // (A little past its edge either way: no specks of the sea where tiles meet.)
+                    if gx < b.x0 - 4 || gx >= b.x1 + 8 || gy < b.y0 - 4 || gy >= b.y1 + 8 {
+                        continue;
+                    }
+                    let d = (((sy - bb[1]) as u32 * w + (sx - bb[0]) as u32) * 4) as usize;
+                    px[d..d + 3].copy_from_slice(&c);
+                }
+            }
+        }
+        let b = bb;
         let mut levels = vec![Level { w, h, px }];
         while levels.last().is_some_and(|l| l.w > 64 && l.h > 64) {
             let half = halve(levels.last().unwrap());
@@ -274,6 +376,21 @@ pub fn next_area(maps: &[u16], now: u16, d: i32) -> Option<u16> {
     (n > 0).then(|| maps[(i + d).rem_euclid(n) as usize])
 }
 
+/// A person on the chart: a small dot of `c` with a dark edge (canvas pixels, `s` to an
+/// interface pixel).
+pub fn dot(canvas: &mut Canvas, (x, y): (i32, i32), s: i32, c: [u8; 4]) {
+    let r = 2 * s.max(1);
+    for dy in -r..=r {
+        for dx in -r..=r {
+            let d2 = dx * dx + dy * dy;
+            if d2 <= r * r {
+                let edge = d2 > (r - s.max(1)) * (r - s.max(1));
+                canvas.put(x + dx, y + dy, if edge { [20, 16, 12, 255] } else { c });
+            }
+        }
+    }
+}
+
 /// A mark where the Avatar is: a ring, white round red (canvas pixels, `s` to an interface pixel).
 pub fn mark(canvas: &mut Canvas, (x, y): (i32, i32), s: i32) {
     let r = 3 * s;
@@ -352,11 +469,57 @@ impl crate::App {
         }
     }
 
-    /// Where the Avatar is on his area's screen (game pixels).
+    /// Where the Avatar is on the chart (his area's screen at ground level, game pixels).
     fn avatar_spot(&self) -> Option<(i32, i32)> {
-        self.game.world.get(crate::AVATAR).map(|a| u8render::project(a.x, a.y, a.z))
+        self.game.world.get(crate::AVATAR).map(|a| u8render::project(a.x, a.y, 0))
     }
 
+    /// The people about on the Avatar's area, where they are on the chart, and whether they'd
+    /// fight him (not the Avatar, not the dead, not who's out of sight in the void).
+    fn people(&self) -> Vec<((i32, i32), bool)> {
+        let (w, stats) = (&self.game.world, &self.game.stats);
+        let me = stats.get(crate::AVATAR);
+        (2..256u16)
+            .filter_map(|id| {
+                let st = stats.get(id).filter(|s| !s.dead)?;
+                let e = w.entry(w.index(id)?);
+                if !e.traits.actor || !e.shown() {
+                    return None;
+                }
+                let foe = me.is_some_and(|m| st.is_enemy(&m) || m.is_enemy(&st) && st.in_combat);
+                Some((u8render::project(e.it.x, e.it.y, 0), foe))
+            })
+            .collect()
+    }
+}
+
+/// `people` on the chart drawn at `r` (canvas pixels) round `centre` (picture pixels) at `k`, as
+/// dots: red for those who'd fight, yellow the rest; only where it's been seen.
+#[allow(clippy::too_many_arguments)]
+fn draw_people(
+    canvas: &mut Canvas,
+    people: &[((i32, i32), bool)],
+    p: &Picture,
+    seen: &Seen,
+    r: [i32; 4],
+    centre: (f32, f32),
+    k: f32,
+    s: i32,
+) {
+    for &(spot, foe) in people {
+        if !seen.contains(&(spot.0.div_euclid(FOG_CELL), spot.1.div_euclid(FOG_CELL))) {
+            continue;
+        }
+        let (px, py) = p.spot(spot);
+        let x = r[0] + r[2] / 2 + ((px - centre.0) * k).round() as i32;
+        let y = r[1] + r[3] / 2 + ((py - centre.1) * k).round() as i32;
+        if (r[0]..r[0] + r[2]).contains(&x) && (r[1]..r[1] + r[3]).contains(&y) {
+            dot(canvas, (x, y), s, if foe { [214, 40, 40, 255] } else { [236, 206, 64, 255] });
+        }
+    }
+}
+
+impl crate::App {
     /// M: the big map of the Avatar's area, round him; M again (or Esc) puts it away. The game
     /// waits meanwhile.
     pub(super) fn open_map(&mut self) {
@@ -491,6 +654,7 @@ impl crate::App {
         let r = big_rect((vw, vh));
         u8render::text::block(canvas, ui_ss, [r[0] - 1, r[1] - 1, r[2] + 2, r[3] + 2], EDGE);
         let (centre, zoom) = (self.maps.centre, self.maps.zoom);
+        let people = if map == here { self.people() } else { vec![] };
         let seen = self.maps.seen.remove(&map).unwrap_or_default(); // (put back below)
         let Some(p) = self.maps.picture(&self.game.data, map, here) else {
             self.maps.seen.insert(map, seen);
@@ -498,6 +662,7 @@ impl crate::App {
         };
         let rc = [r[0] * s, r[1] * s, r[2] * s, r[3] * s];
         p.show(canvas, rc, centre, zoom * s as f32, &seen);
+        draw_people(canvas, &people, p, &seen, rc, centre, zoom * s as f32, s);
         if let Some(a) = spot.filter(|_| map == here) {
             let (ax, ay) = p.spot(a);
             let x = rc[0] + rc[2] / 2 + ((ax - centre.0) * zoom * s as f32).round() as i32;
@@ -525,6 +690,7 @@ impl crate::App {
         let (here, s) = (self.game.world.map(), ui_ss as i32);
         let Some(spot) = self.avatar_spot() else { return };
         let r = small_rect(view);
+        let people = self.people();
         let seen = self.maps.seen.remove(&here).unwrap_or_default(); // (put back below)
         let Some(p) = self.maps.picture(&self.game.data, here, here) else {
             self.maps.seen.insert(here, seen);
@@ -533,6 +699,7 @@ impl crate::App {
         u8render::text::block(canvas, ui_ss, [r[0] - 1, r[1] - 1, r[2] + 2, r[3] + 2], EDGE);
         let rc = [r[0] * s, r[1] * s, r[2] * s, r[3] * s];
         p.show(canvas, rc, p.spot(spot), SMALL_ZOOM * s as f32, &seen);
+        draw_people(canvas, &people, p, &seen, rc, p.spot(spot), SMALL_ZOOM * s as f32, s.max(1));
         self.maps.seen.insert(here, seen);
         mark(canvas, (rc[0] + rc[2] / 2, rc[1] + rc[3] / 2), s.max(1));
         let Some(ui) = &self.ui else { return };
@@ -596,6 +763,20 @@ mod tests {
             .flat_map(|x| (p.origin.1 / FOG_CELL - 1..(p.origin.1 + h as i32) / FOG_CELL + 1).map(move |y| (x, y)))
             .collect();
         p.show(&mut canvas, [0, 0, vw as i32, vh as i32], (w as f32 / 2.0, h as f32 / 2.0), all, &all_seen);
+        // (All of it seen, and a closer look at its middle.)
+        if let Ok(out) = std::env::var("U8_SHOTS") {
+            let (bw, bh) = (960u32, 600u32);
+            for (name, k) in
+                [("map_chart", Maps::least_zoom(p.size(), (bw as i32, bh as i32))), ("map_chart_close", 0.5)]
+            {
+                let mut big = vec![0u8; (bw * bh * 4) as usize];
+                let mut c = Canvas::new(&mut big, bw, bh);
+                p.show(&mut c, [0, 0, bw as i32, bh as i32], (w as f32 / 2.0, h as f32 / 2.0), k, &all_seen);
+                let mut ppm = format!("P6 {bw} {bh} 255\n").into_bytes();
+                big.chunks(4).for_each(|p| ppm.extend(&p[..3]));
+                std::fs::write(format!("{out}/{name}.ppm"), ppm).unwrap();
+            }
+        }
         if let Ok(out) = std::env::var("U8_SHOTS") {
             let mut ppm = format!("P6 {vw} {vh} 255\n").into_bytes();
             px.chunks(4).for_each(|p| ppm.extend(&p[..3]));
@@ -636,6 +817,11 @@ mod tests {
         let mut app = crate::App::new(game, &root);
         let here = app.game.world.map();
         let waiting = app.menu_open(); // (as it was before)
+                                       // (As if he'd looked about: no window to see with here.)
+        let (ax, ay) = app.avatar_spot().unwrap();
+        app.maps.reveal(here, [ax as f32 - 500.0, ay as f32 - 300.0, 1000.0, 600.0]);
+        let people = app.people();
+        assert!(!people.is_empty(), "people about at the docks");
         app.command(crate::Command::Map);
         assert_eq!(app.maps.big, Some(here), "the Avatar's area");
         assert!(app.menu_open(), "the game waits");
@@ -647,6 +833,7 @@ mod tests {
         let (mx, my) = (r[0] + r[2] / 2, r[1] + r[3] / 2);
         let at = ((my as u32 * view.0 + mx as u32) * 4) as usize;
         assert_eq!(&px[at..at + 3], &[220, 30, 30], "his mark");
+        assert!(px.chunks(4).any(|p| p[..3] == [236, 206, 64] || p[..3] == [214, 40, 40]), "people as dots");
         ppm(&px, view, "map_big_ingame");
         let z = app.maps.zoom;
         app.map_wheel(2.0);
