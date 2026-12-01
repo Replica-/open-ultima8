@@ -276,6 +276,7 @@ impl App {
             Vitals => ("Hits and mana", if self.settings.vitals { "shown" } else { "hidden" }.into()),
             ItemGrid => ("Bag grid", on(self.settings.item_grid)),
             Minimap => ("Small map", on(self.settings.minimap)),
+            Autosave => ("Autosave (diary entries 2, 3)", on(self.settings.autosave)),
             Cutaway => ("See inside buildings", on(v.cutaway)),
             Roofs => ("Roofs", if v.opts.roofs { "shown" } else { "hidden" }.into()),
             Follow => ("Camera", if v.follow { "on the Avatar" } else { "free" }.into()),
@@ -378,12 +379,13 @@ impl App {
                 }
             }
             // (Kept in `settings` itself, so written here: `keep_settings` sees no change.)
-            HealthBars | Vitals | ItemGrid | Minimap => {
+            HealthBars | Vitals | ItemGrid | Minimap | Autosave => {
                 let st = &mut self.settings;
                 flip(match s {
                     HealthBars => &mut st.health_bars,
                     Vitals => &mut st.vitals,
                     Minimap => &mut st.minimap,
+                    Autosave => &mut st.autosave,
                     _ => &mut st.item_grid,
                 });
                 st.save();

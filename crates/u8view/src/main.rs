@@ -22,6 +22,7 @@
 mod art;
 #[cfg(feature = "audio")]
 mod audio;
+mod autosave;
 mod book;
 mod commands;
 mod controls;
@@ -211,6 +212,8 @@ struct App {
     full_hp: std::collections::HashMap<ObjId, (u32, i16)>,
     /// The map (M), big or in the corner, and the areas drawn for it.
     maps: mapview::Maps,
+    /// Autosaves due (diary Entries 2 and 3).
+    autosaves: autosave::AutoSaves,
     last_win_click: Option<(ObjId, Instant)>,
     /// The item under the mouse when the left button went down, and the item being carried by
     /// the mouse once that press became a drag.
@@ -354,6 +357,7 @@ impl App {
             hp_seen: 0,
             full_hp: Default::default(),
             maps: Default::default(),
+            autosaves: Default::default(),
             last_win_click: None,
             press_item: None,
             item_drag: None,
