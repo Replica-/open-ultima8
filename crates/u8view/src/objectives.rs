@@ -123,6 +123,68 @@ pub(crate) struct Now {
     /// Its area, and the place there (none for a whole area).
     pub area: Option<u16>,
     pub at: Option<(i32, i32, i32)>,
+    /// When it's on another area: the way out of the Avatar's towards it (the nearest
+    /// teleporter on the shortest way there), if there's a known way.
+    pub via: Option<(i32, i32, i32)>,
+}
+
+impl Now {
+    /// Where to mark it on area `map`, the Avatar being on `here`: on its own area, where it is;
+    /// on his, when it's elsewhere, the way out towards it.
+    pub fn mark_on(&self, map: u16, here: u16) -> Option<(i32, i32, i32)> {
+        if self.area == Some(map) {
+            self.at
+        } else if map == here {
+            self.via
+        } else {
+            None
+        }
+    }
+}
+
+/// The way between areas: teleporters (teleport eggs), each from an area, at a place, to an area.
+type Exit = (u16, (i32, i32, i32), u16);
+
+/// Every area's teleporters (from FIXED.DAT's teleport eggs).
+fn exits(gd: &u8data::GameData, maps: &[u16]) -> Vec<Exit> {
+    let mut out = vec![];
+    for &m in maps {
+        let w = u8engine::world::World::build(gd, m);
+        for &idx in w.eggs() {
+            let e = w.entry(idx);
+            let it = e.it;
+            if e.traits.family == u8data::typeflag::family::TELEPORTEGG
+                && u8engine::eggs::is_teleporter(&it)
+                && it.mapnum as u16 != m
+            {
+                out.push((m, (it.x, it.y, it.z), it.mapnum as u16));
+            }
+        }
+    }
+    out
+}
+
+/// The first area on the shortest way from `from` to `to` through `exits` (None: no way known,
+/// or already there).
+fn next_area(exits: &[Exit], from: u16, to: u16) -> Option<u16> {
+    let mut came: HashMap<u16, u16> = HashMap::new();
+    let mut queue = std::collections::VecDeque::from([from]);
+    while let Some(m) = queue.pop_front() {
+        if m == to {
+            let mut step = to;
+            while came.get(&step) != Some(&from) {
+                step = *came.get(&step)?;
+            }
+            return Some(step);
+        }
+        for &(a, _, b) in exits {
+            if a == m && b != from && !came.contains_key(&b) {
+                came.insert(b, m);
+                queue.push_back(b);
+            }
+        }
+    }
+    None
 }
 
 /// An area and a place on it (world units).
@@ -135,6 +197,8 @@ pub(crate) struct Objectives {
     people: HashMap<String, u16>,
     /// Where each shape asked for was found; None: nowhere.
     shapes: HashMap<u32, Option<Spot>>,
+    /// The ways between areas (found once, when first needed).
+    exits: Option<Vec<Exit>>,
     pub now: Option<Now>,
 }
 
@@ -203,11 +267,35 @@ impl App {
                 },
                 Area(m) => (Some(m), None),
             };
-            Now { step, area, at }
+            Now { step, area, at, via: None }
+        });
+        // Elsewhere: the way out of this area towards it.
+        let now = now.map(|mut n| {
+            let here = self.game.world.map();
+            if let Some(to) = n.area.filter(|&m| m != here) {
+                n.via = self.way_towards(to);
+            }
+            n
         });
         if now != self.objectives.now {
             (self.objectives.now, self.dirty) = (now, true);
         }
+    }
+
+    /// The teleporter on the Avatar's area that starts the shortest way to area `to`: of those
+    /// leading on that way, the nearest him.
+    fn way_towards(&mut self, to: u16) -> Option<(i32, i32, i32)> {
+        if self.objectives.exits.is_none() {
+            self.objectives.exits = Some(exits(&self.game.data, self.game.maps()));
+        }
+        let all = self.objectives.exits.as_ref()?;
+        let here = self.game.world.map();
+        let step = next_area(all, here, to)?;
+        let me = self.game.world.get(AVATAR)?;
+        all.iter()
+            .filter(|&&(a, _, b)| a == here && b == step)
+            .map(|&(_, p, _)| p)
+            .min_by_key(|p| (p.0 - me.x).abs() + (p.1 - me.y).abs())
     }
 
     /// Where the objective is on the Avatar's area, if it's there (world units).
@@ -300,5 +388,21 @@ mod tests {
         for shape in [571, 433, 80, 385, 109] {
             assert!(app.find_shape(shape).is_some(), "shape {shape} somewhere");
         }
+        // To another area: the way out of the docks towards it (Tenebrae, 40).
+        let here = app.game.world.map();
+        let to_tenebrae = app.way_towards(40).expect("a way from the docks to Tenebrae");
+        let all = app.objectives.exits.clone().unwrap();
+        assert!(all.iter().any(|&(a, p, _)| a == here && p == to_tenebrae), "one of the docks' teleporters");
+        let now = Now { step: 2, area: Some(40), at: Some((1, 2, 3)), via: Some(to_tenebrae) };
+        assert_eq!(now.mark_on(here, here), Some(to_tenebrae), "on the docks: the way there");
+        assert_eq!(now.mark_on(40, here), Some((1, 2, 3)), "on Tenebrae's map: where it is");
+        assert_eq!(now.mark_on(8, here), None);
+        assert!(next_area(&all, here, here).is_none(), "already there");
+        // (Which of the story's areas there's a known way to, from the docks: the rest go by
+        // the scripts' own teleporters, and show no way.)
+        let areas: Vec<u16> = [3u16, 40, 6, 8, 49, 31, 16, 37, 12, 43].to_vec();
+        let reach: Vec<(u16, bool)> =
+            areas.iter().map(|&m| (m, m == here || next_area(&all, here, m).is_some())).collect();
+        eprintln!("ways from the docks: {reach:?}");
     }
 }

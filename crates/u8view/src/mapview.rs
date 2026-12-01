@@ -493,6 +493,27 @@ impl crate::App {
     }
 }
 
+/// What to do next on a map drawn at `r` (canvas pixels) round `centre` (picture pixels) at `k`:
+/// a gold star at `goal` (picture pixels) if it's in view, else a gold arrow at the map's edge
+/// pointing its way from the middle.
+fn goal_mark(canvas: &mut Canvas, r: [i32; 4], centre: (f32, f32), k: f32, goal: (f32, f32), s: i32) {
+    let x = r[0] + r[2] / 2 + ((goal.0 - centre.0) * k).round() as i32;
+    let y = r[1] + r[3] / 2 + ((goal.1 - centre.1) * k).round() as i32;
+    let inset = 8 * s.max(1);
+    if (r[0] + inset..r[0] + r[2] - inset).contains(&x) && (r[1] + inset..r[1] + r[3] - inset).contains(&y) {
+        crate::objectives::star(canvas, (x, y), s);
+        return;
+    }
+    let (mx, my) = ((r[0] + r[2] / 2) as f32, (r[1] + r[3] / 2) as f32);
+    let (dx, dy) = (x as f32 - mx, y as f32 - my);
+    let len = (dx * dx + dy * dy).sqrt().max(1.0);
+    let (ux, uy) = (dx / len, dy / len);
+    let edge = 9.0 * s.max(1) as f32;
+    let (hw, hh) = (r[2] as f32 / 2.0 - edge, r[3] as f32 / 2.0 - edge);
+    let t = (hw / ux.abs().max(1e-3)).min(hh / uy.abs().max(1e-3));
+    crate::objectives::arrow(canvas, (mx + ux * t, my + uy * t), (ux, uy), s);
+}
+
 /// `people` on the chart drawn at `r` (canvas pixels) round `centre` (picture pixels) at `k`, as
 /// dots: red for those who'd fight, yellow the rest; only where it's been seen.
 #[allow(clippy::too_many_arguments)]
@@ -664,24 +685,10 @@ impl crate::App {
         let rc = [r[0] * s, r[1] * s, r[2] * s, r[3] * s];
         p.show(canvas, rc, centre, zoom * s as f32, &seen);
         draw_people(canvas, &people, p, &seen, rc, centre, zoom * s as f32, s);
-        // What to do next, if it's here: a gold star (seen or not: it's where to go).
-        if let Some(at) = goal.as_ref().filter(|g| g.area == Some(map)).and_then(|g| g.at) {
-            let (gx, gy) = p.spot(u8render::project(at.0, at.1, 0));
-            let x = rc[0] + rc[2] / 2 + ((gx - centre.0) * zoom * s as f32).round() as i32;
-            let y = rc[1] + rc[3] / 2 + ((gy - centre.1) * zoom * s as f32).round() as i32;
-            if (rc[0]..rc[0] + rc[2]).contains(&x) && (rc[1]..rc[1] + rc[3]).contains(&y) {
-                crate::objectives::star(canvas, (x, y), s);
-            } else {
-                // Out of view: an arrow at the map's edge pointing its way, from the middle.
-                let (mx, my) = ((rc[0] + rc[2] / 2) as f32, (rc[1] + rc[3] / 2) as f32);
-                let (dx, dy) = (x as f32 - mx, y as f32 - my);
-                let len = (dx * dx + dy * dy).sqrt().max(1.0);
-                let (ux, uy) = (dx / len, dy / len);
-                let inset = 14.0 * s as f32;
-                let (hw, hh) = (rc[2] as f32 / 2.0 - inset, rc[3] as f32 / 2.0 - inset);
-                let t = (hw / ux.abs().max(1e-3)).min(hh / uy.abs().max(1e-3));
-                crate::objectives::arrow(canvas, (mx + ux * t, my + uy * t), (ux, uy), s);
-            }
+        // What to do next, if it's here: a gold star (seen or not: it's where to go), or out of
+        // view an arrow at the map's edge its way.
+        if let Some(at) = goal.as_ref().and_then(|g| g.mark_on(map, here)) {
+            goal_mark(canvas, rc, centre, zoom * s as f32, p.spot(u8render::project(at.0, at.1, 0)), s);
         }
         if let Some(a) = spot.filter(|_| map == here) {
             let (ax, ay) = p.spot(a);
@@ -742,6 +749,7 @@ impl crate::App {
         let Some(spot) = self.avatar_spot() else { return };
         let r = small_rect(view);
         let people = self.people();
+        let goal = self.objectives.now.as_ref().and_then(|g| g.mark_on(here, here));
         let seen = self.maps.seen.remove(&here).unwrap_or_default(); // (put back below)
         let Some(p) = self.maps.picture(&self.game.data, here, here) else {
             self.maps.seen.insert(here, seen);
@@ -751,6 +759,10 @@ impl crate::App {
         let rc = [r[0] * s, r[1] * s, r[2] * s, r[3] * s];
         p.show(canvas, rc, p.spot(spot), SMALL_ZOOM * s as f32, &seen);
         draw_people(canvas, &people, p, &seen, rc, p.spot(spot), SMALL_ZOOM * s as f32, s.max(1));
+        // What to do next, if it's on this area: a star, or an arrow at the edge its way.
+        if let Some(at) = goal {
+            goal_mark(canvas, rc, p.spot(spot), SMALL_ZOOM * s as f32, p.spot(u8render::project(at.0, at.1, 0)), s);
+        }
         self.maps.seen.insert(here, seen);
         mark(canvas, (rc[0] + rc[2] / 2, rc[1] + rc[3] / 2), s.max(1));
         let Some(ui) = &self.ui else { return };
@@ -905,7 +917,7 @@ mod tests {
         ppm(&px, view, "map_big_ingame");
         // A long one wraps, in a narrower box (rows of the box's colour well above the bottom).
         let now = app.objectives.now.clone();
-        app.objectives.now = Some(crate::objectives::Now { step: 3, area: Some(8), at: None });
+        app.objectives.now = Some(crate::objectives::Now { step: 3, area: Some(8), at: None, via: None });
         let mut long = vec![0u8; (view.0 * view.1 * 4) as usize];
         app.draw_big_map(&mut Canvas::new(&mut long, view.0, view.1), 1, view);
         ppm(&long, view, "map_big_wrapped");
@@ -940,6 +952,8 @@ mod tests {
         let (mx, my) = (s[0] + s[2] / 2, s[1] + s[3] / 2);
         let at = ((my as u32 * view.0 + mx as u32) * 4) as usize;
         assert_eq!(&px[at..at + 3], &[220, 30, 30], "his mark in the middle");
+        let gold = crate::objectives::GOLD;
+        assert!(px.chunks(4).any(|p| p == gold), "what to do next on it (Devon, beside him)");
         ppm(&px, view, "map_small");
     }
 }
