@@ -18,6 +18,7 @@ impl App {
         match self.game.save(&self.root, slot, desc) {
             Ok(_) => {
                 self.keep_fog(slot);
+                self.keep_thumb(slot);
                 self.notice("Game saved.");
                 true
             }

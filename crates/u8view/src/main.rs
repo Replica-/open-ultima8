@@ -44,6 +44,7 @@ mod panel;
 mod presence;
 mod settings;
 mod slider;
+mod thumbs;
 mod touch;
 mod ui;
 mod view;

@@ -46,6 +46,26 @@ const TURN_AT: [(i32, i32); 2] = [(34, 3), (245, 3)];
 const DESC_FONT: usize = 4;
 const DESC_W: i32 = 95;
 const DESC_LIT: [u8; 3] = [170, 30, 30];
+/// A saved game's picture in its entry (ours): beside the heading, this size (book pixels;
+/// drawn at the screen's resolution), the description that much lower to clear it.
+const THUMB_AT: (i32, i32) = (56, -2);
+const THUMB_SIZE: (i32, i32) = (32, 20);
+const THUMB_PUSH: i32 = 5;
+
+/// A saved game's picture (RGBA, `thumbs::THUMB`) into `r` ([x, y, w, h], book pixels; `s`
+/// canvas pixels each), each canvas pixel from the one under it.
+fn draw_thumb(canvas: &mut Canvas, s: i32, px: &[u8], r: [i32; 4]) {
+    let (tw, th) = crate::thumbs::THUMB;
+    let (w, h) = (r[2] * s, r[3] * s);
+    for dy in 0..h {
+        let sy = (dy as u32 * th / h as u32).min(th - 1);
+        for dx in 0..w {
+            let sx = (dx as u32 * tw / w as u32).min(tw - 1);
+            let i = ((sy * tw + sx) * 4) as usize;
+            canvas.put(r[0] * s + dx, r[1] * s + dy, [px[i], px[i + 1], px[i + 2], 255]);
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Diary {
@@ -104,6 +124,8 @@ struct SlotInfo {
     slot: u32,
     desc: String,
     exists: bool,
+    /// The picture kept with the save (RGBA, `thumbs::THUMB`), if there is one.
+    thumb: Option<Vec<u8>>,
 }
 
 pub struct Menu {
@@ -200,7 +222,9 @@ impl Menu {
                     (_, Some(d)) => d.clone(),
                     _ => String::new(),
                 };
-                SlotInfo { slot, desc, exists: listed.contains_key(&slot) }
+                let exists = listed.contains_key(&slot);
+                let thumb = (exists && slot != 0).then(|| crate::thumbs::read_thumb(&self.root, slot)).flatten();
+                SlotInfo { slot, desc, exists, thumb }
             })
             .collect();
     }
@@ -450,7 +474,14 @@ impl Menu {
                             img.rgba.chunks_exact_mut(4).filter(|p| p[3] > 0).for_each(|p| p[..3].copy_from_slice(&c));
                         }
                         let down = if slot == 0 { BEGINNING_DOWN } else { DESC_DOWN };
+                        let down = down + if s.thumb.is_some() { THUMB_PUSH } else { 0 };
                         text::draw_plain(canvas, ss, &img, x, y + down);
+                    }
+                    // The picture of the game saved there, beside its heading (ours).
+                    if let Some(px) = &s.thumb {
+                        let r = [x + THUMB_AT.0, y + THUMB_AT.1, THUMB_SIZE.0, THUMB_SIZE.1];
+                        text::block(canvas, ss, [r[0] - 1, r[1] - 1, r[2] + 2, r[3] + 2], [40, 28, 18, 255]);
+                        draw_thumb(canvas, ss as i32, px, r);
                     }
                     hits.push(([x, y, DESC_W + 10, ENTRY_ROW - 2], h));
                 }
@@ -558,6 +589,15 @@ mod tests {
         let pal =
             Palette::parse(&std::fs::read(u8data::find_file(&root, "STATIC/U8PAL.PAL").unwrap()).unwrap()).unwrap();
         let (mut m, mut art) = (Menu::load(&root, &pal).unwrap(), GumpArt::load(&root, &pal).unwrap());
+        if let Ok(out) = std::env::var("U8_SHOTS") {
+            // (The diary as it shows, written there as PPM.)
+            let mut shot = vec![0u8; 320 * 200 * 4];
+            m.open(Page::Diary(Diary::Read));
+            m.draw(&mut Canvas::new(&mut shot, 320, 200), &mut art, (320, 200));
+            let mut ppm = b"P6 320 200 255\n".to_vec();
+            shot.chunks(4).for_each(|p| ppm.extend(&p[..3]));
+            std::fs::write(format!("{out}/diary.ppm"), ppm).unwrap();
+        }
         let mut px = vec![0u8; 320 * 200 * 4];
         let mut draw = |m: &mut Menu| m.draw(&mut Canvas::new(&mut px, 320, 200), &mut art, (320, 200));
         let slots = |m: &Menu| {

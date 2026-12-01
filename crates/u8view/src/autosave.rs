@@ -38,6 +38,7 @@ impl App {
         match self.game.save(&self.root, slot, &desc) {
             Ok(_) => {
                 self.keep_fog(slot);
+                self.keep_thumb(slot);
                 self.notice("Autosaved.");
             }
             Err(e) => eprintln!("autosave: {e}"),
@@ -95,9 +96,26 @@ mod tests {
         assert!(saved(AREA_SLOT).is_none() && saved(TIMED_SLOT).is_none());
         app.settings.autosave = true;
         app.autosaves.area_due = true;
+        // (A world frame as if drawn: a gradient, for the save's picture.)
+        app.frame_ss = 1;
+        let (ww, wh) = app.world_size();
+        app.buf = (0..ww * wh).flat_map(|i| [(i % ww * 255 / ww) as u8, 90, (i / ww * 255 / wh) as u8, 255]).collect();
         app.autosave(0.1);
         let place = presence::place(app.game.world.map());
         assert_eq!(saved(AREA_SLOT), Some(format!("Autosave: {place}")), "Entry 2 on coming into an area");
+        assert!(crate::thumbs::read_thumb(&tmp, AREA_SLOT).is_some(), "its picture with it");
+        // The diary shows it in Entry 2.
+        let pal = app.game.data.palette.clone();
+        let (mut m, mut art) = (menu::Menu::load(&tmp, &pal).unwrap(), art::GumpArt::load(&tmp, &pal).unwrap());
+        m.open(menu::Page::Diary(menu::Diary::Read));
+        let mut px = vec![0u8; 320 * 200 * 4 * 9];
+        art.set_style(3, false);
+        m.draw(&mut Canvas::new(&mut px, 960, 600), &mut art, (320, 200));
+        if let Ok(out) = std::env::var("U8_SHOTS") {
+            let mut ppm = b"P6 960 600 255\n".to_vec();
+            px.chunks(4).for_each(|p| ppm.extend(&p[..3]));
+            std::fs::write(format!("{out}/diary_thumbs.ppm"), ppm).unwrap();
+        }
         assert!(saved(TIMED_SLOT).is_none());
         app.autosave(EVERY - 1.0);
         assert!(saved(TIMED_SLOT).is_none(), "not yet");
