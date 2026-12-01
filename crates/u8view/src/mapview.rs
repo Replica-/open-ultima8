@@ -708,10 +708,30 @@ impl crate::App {
             if let Some(m) = g.area.filter(|&m| m != map) {
                 line.push_str(&format!(" ({})", crate::presence::place(m)));
             }
-            let img = crate::draw::small_text(ui, &line, pal);
-            let (x, y) = ((vw as i32 - img.w as i32) / 2, vh as i32 - BIG_EDGE - img.h as i32 - 4);
-            u8render::text::shade(canvas, ui_ss, [x - 4, y - 2, img.w as i32 + 8, img.h as i32 + 4]);
-            u8render::text::draw_plain(canvas, ui_ss, &img, x, y);
+            // Wrapped at word breaks to at most a third of the view across, the lines centred,
+            // the box under them as wide as the widest.
+            let most = (vw as i32 / 3).max(110);
+            let text = |s: &str| crate::draw::small_text(ui, s, pal);
+            let mut lines: Vec<String> = vec![];
+            for word in line.split_whitespace() {
+                match lines.last_mut() {
+                    Some(l) if text(&format!("{l} {word}")).w as i32 <= most => {
+                        l.push(' ');
+                        l.push_str(word);
+                    }
+                    _ => lines.push(word.to_string()),
+                }
+            }
+            let imgs: Vec<_> = lines.iter().map(|l| text(l)).collect();
+            let row = imgs.iter().map(|i| i.h as i32).max().unwrap_or(9) + 2;
+            let wide = imgs.iter().map(|i| i.w as i32).max().unwrap_or(0);
+            let top = vh as i32 - BIG_EDGE - 4 - row * imgs.len() as i32;
+            let x0 = (vw as i32 - wide) / 2;
+            u8render::text::shade(canvas, ui_ss, [x0 - 5, top - 3, wide + 10, row * imgs.len() as i32 + 4]);
+            for (n, img) in imgs.iter().enumerate() {
+                let x = (vw as i32 - img.w as i32) / 2;
+                u8render::text::draw_plain(canvas, ui_ss, img, x, top + n as i32 * row);
+            }
         }
     }
 
@@ -883,6 +903,18 @@ mod tests {
         assert!(gold_at.iter().all(|&x| x < view.0 as usize / 3), "at the edge towards it (up and left)");
         (app.maps.centre, app.maps.zoom) = (keep, zoom);
         ppm(&px, view, "map_big_ingame");
+        // A long one wraps, in a narrower box (rows of the box's colour well above the bottom).
+        let now = app.objectives.now.clone();
+        app.objectives.now = Some(crate::objectives::Now { step: 3, area: Some(8), at: None });
+        let mut long = vec![0u8; (view.0 * view.1 * 4) as usize];
+        app.draw_big_map(&mut Canvas::new(&mut long, view.0, view.1), 1, view);
+        ppm(&long, view, "map_big_wrapped");
+        let text_rows = (0..view.1)
+            .filter(|&y| (view.0 / 3..view.0 * 2 / 3).any(|x| long[((y * view.0 + x) * 4) as usize] > 200))
+            .filter(|&y| y > view.1 - 60)
+            .count();
+        assert!(text_rows > 12, "two lines or more: {text_rows} rows of text");
+        app.objectives.now = now;
         let z = app.maps.zoom;
         app.map_wheel(2.0);
         assert!(app.maps.zoom > z, "the wheel zooms in");
