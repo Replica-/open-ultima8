@@ -157,7 +157,7 @@ impl App {
                     a.hush();
                 }
             }
-            Command::Jump => self.jump = true,
+            Command::Jump => self.jump_pressed(),
             Command::Combat => self.combat = true,
             Command::ToggleColourFix => v.colour_fix = !v.colour_fix,
             Command::ToggleStats => v.stats = !v.stats,

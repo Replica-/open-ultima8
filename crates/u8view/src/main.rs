@@ -35,6 +35,7 @@ mod gamedir;
 mod gpu;
 mod gumps;
 mod input;
+mod jumpaim;
 mod mapview;
 mod menu;
 mod mouse;
@@ -135,6 +136,10 @@ struct App {
     jump: bool,
     /// The jump came from the mouse: aim it with the pointer.
     mouse_jump: bool,
+    /// Space held standing still: the jump waits for it to be let go, and where it would land
+    /// (facing which way) is shown meanwhile (ours).
+    jump_held: bool,
+    landing: Option<(u8engine::avatar::Landing, usize)>,
     /// Draw or put away the weapon (C, double right click on the Avatar).
     combat: bool,
     /// In combat stance: swing (double left click), kick (double right click), block (left held
@@ -309,6 +314,8 @@ impl App {
             held: Held::default(),
             jump: false,
             mouse_jump: false,
+            jump_held: false,
+            landing: None,
             combat: false,
             attack: false,
             kick: false,

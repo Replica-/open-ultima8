@@ -39,7 +39,10 @@
   also offers a SoundFont, or the Sound Blaster's FM chip with the game's own FM instruments.
 - **Maps.** **M** opens a big map of the area you're in: wheel to zoom, drag to move, arrows for
   the other areas you've been to, Home back to yours. A small map sits in the top-right corner.
-  Both show only what you've seen, and what you've seen is kept with each save.
+  They're plain charts: water blue, grass green, rock grey, earth brown, with people as dots
+  (red: those who'd fight you). Both show only what you've seen, kept with each save.
+- **See where you'd land.** Hold **Space** standing still: a ring shows where a jump towards the
+  pointer would land (green), or a red cross where you can't reach or stand; let go to jump.
 - **One click to use.** A left click (or a tap) uses a thing at once; no double-clicking. Resting
   the pointer on a thing shows what it is. With the paperdoll open, a click on a weapon or armour
   puts it on.
@@ -172,7 +175,7 @@ out, the faster you go.
 | Key | Does |
 |---|---|
 | **arrows / WASD** | walk (hold **Shift** to run); held as you fall, you may catch a ledge |
-| **Space** | jump (hanging from a ledge: pull up) |
+| **Space** | jump. Standing, hold it to see where you'd land by the pointer (green: you can; a red cross: too far or nothing to land on; yellow: straight up) and let go to jump there; on the move, a running leap at once; hanging from a ledge, pull up |
 | **C** | weapon out / away |
 | **1-9** | pick a reply |
 | **I / Z** | backpack / paperdoll (equipment and stats) |

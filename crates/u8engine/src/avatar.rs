@@ -42,6 +42,23 @@ pub struct Aim {
     pub on: ObjId,
 }
 
+/// Where a standing jump would take the Avatar (see [`Avatar::landing`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Landing {
+    /// Up onto what's in front of him.
+    Climb,
+    /// Straight up and down again.
+    Up,
+    /// Onto this point.
+    On((i32, i32, i32)),
+    /// Not this point: further than he's strong enough to leap.
+    TooFar((i32, i32, i32)),
+    /// Not this point: nothing there to land on.
+    NoFooting((i32, i32, i32)),
+    /// Forward, as far as a jump goes (nothing aimed at).
+    Ahead,
+}
+
 /// Exertion that builds the Avatar's strength and dexterity (the game turns it into growth).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effort {
@@ -640,6 +657,31 @@ impl Avatar {
             }
         }
         self.queue(action::STAND, None);
+    }
+
+    /// Where a standing jump facing `dir` would take him (`how` and `aim` as [`Avatar::jump`]
+    /// takes them, its rules exactly): onto what's in front, straight up, onto the point aimed
+    /// at, or nowhere (too far, or nothing to stand on there: he'd shrug); with nothing aimed
+    /// at, forward as far as a jump goes. For showing it before it's made (ours).
+    pub fn landing(&self, gd: &GameData, world: &World, dir: usize, how: u8, aim: Option<Aim>) -> Landing {
+        if (action::CLIMB_16..=action::CLIMB_72).any(|a| world.anim_fits(gd, AVATAR, a, dir).is_some()) {
+            return Landing::Climb;
+        }
+        if how == 1 {
+            return Landing::Up;
+        }
+        match (aim, world.get(AVATAR)) {
+            (Some(aim), Some(it)) => {
+                let far = (aim.at.0 - it.x).abs().max((aim.at.1 - it.y).abs()) >> 5;
+                let land = world.index(aim.on).is_some_and(|i| world.entry(i).traits.land);
+                match (self.strength >= far, land) {
+                    (true, true) => Landing::On(aim.at),
+                    (false, true) => Landing::TooFar(aim.at),
+                    _ => Landing::NoFooting(aim.at),
+                }
+            }
+            _ => Landing::Ahead,
+        }
     }
 
     /// Turn to `dir` where it stands (ScummVM's doAnim(stand, dir) on a throw; DOS on any drop),

@@ -76,12 +76,16 @@ impl ApplicationHandler for App {
             WindowEvent::Focused(false) => {
                 self.focused = false; // (the pad lets go of everything at its next look)
                 self.held.clear(); // don't keep walking after alt-tab
+                (self.jump_held, self.landing) = (false, None); // (nor jump once back)
                 (self.press, self.pan, self.left, self.right, self.dragging) = (None, None, false, false, false);
             }
             WindowEvent::KeyboardInput { event, .. } => {
                 let PhysicalKey::Code(k) = event.physical_key else { return };
                 if event.state == ElementState::Released {
                     self.held.release(k);
+                    if k == winit::keyboard::KeyCode::Space {
+                        self.jump_released();
+                    }
                     return;
                 }
                 if let Some(s) = &mut self.slider {

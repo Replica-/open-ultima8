@@ -220,6 +220,7 @@ impl App {
         let (bw, bh) = (ww * world_ss, wh * world_ss);
         self.buf.resize((bw * bh * 4) as usize, 0);
         let cam = self.view_origin();
+        let landing = self.landing_mark();
         let mut canvas = Canvas::new(&mut self.buf, bw, bh);
         self.painter.draw(&self.game.data, &mut self.game.world, &mut self.cache, cam, &mut canvas, self.view.opts);
         // Where the carried thing would go: its outline (drawn see-through, as the original
@@ -235,6 +236,10 @@ impl App {
                 let (px, py) = ((px - cam.0) * s - sp.xoff, (py - cam.1) * s - sp.yoff);
                 canvas.recolour(&sp, px, py, |c| gd.xform.unseen(&gd.palette, c));
             }
+        }
+        // Where a jump would land, while Space is held (ours).
+        if let Some(m) = landing {
+            jumpaim::draw_landing(&mut canvas, cam, world_ss as i32, m);
         }
         // Over it, at the interface's size (in a buffer of its own while the rest of `self` draws).
         let used = self.overlay_used();

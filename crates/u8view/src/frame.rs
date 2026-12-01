@@ -85,6 +85,7 @@ impl App {
             }
         }
         self.hover(now);
+        self.update_landing();
         let (_, seen) = self.world_view();
         self.game.set_view(seen.0, seen.1); // (the fast area covers what's on screen)
         let status = self.game.update(dt, &input);

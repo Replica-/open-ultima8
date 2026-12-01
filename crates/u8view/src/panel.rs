@@ -78,7 +78,7 @@ const KEYS_TAB: usize = 4;
 pub const KEYS: &[(&str, &str)] = &[
     ("", "Keyboard"),
     ("Arrows / WASD", "walk (Shift runs)"),
-    ("Space", "jump"),
+    ("Space", "hold: where you'd land; let go: jump"),
     ("C", "weapon out or away"),
     ("I / Z", "backpack / paperdoll"),
     ("M", "the map (arrows: other areas)"),
