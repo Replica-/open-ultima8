@@ -84,10 +84,12 @@ impl App {
                 input.aim = self.aim_point();
             }
         }
-        if self.pending_look.is_some_and(|(_, t)| now >= t) {
-            let (id, _) = self.pending_look.take().unwrap();
-            if self.game.world.get(id).is_some() {
-                self.game.look(id);
+        if self.pending_look.is_some_and(|(_, t, _)| now >= t) {
+            let (id, _, uses) = self.pending_look.take().unwrap();
+            match (uses, self.game.world.get(id).is_some()) {
+                (true, true) => self.use_thing(id),
+                (false, true) => _ = self.game.look(id),
+                _ => {}
             }
         }
         let (_, seen) = self.world_view();

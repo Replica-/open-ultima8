@@ -228,9 +228,9 @@ struct App {
     settings: settings::Settings,
     mouse: (f64, f64),
     last_click: Option<(ObjId, Instant)>,
-    /// A single click's look, held until it can't be a double click any more (the original shows
-    /// no name on a double click).
-    pending_look: Option<(ObjId, Instant)>,
+    /// A single click's look (or use, if a single click uses: Settings), held until it can't be a
+    /// double click any more (the original shows no name on a double click): what, when, a use.
+    pending_look: Option<(ObjId, Instant, bool)>,
     /// Show the red cross cursor until then (something out of reach was used).
     cross_until: Option<Instant>,
     /// The Avatar was in combat stance last frame (going into it closes the paperdoll).

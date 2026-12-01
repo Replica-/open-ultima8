@@ -48,7 +48,10 @@ impl App {
         pad::steer(self.pad.walk(), aim, !waiting && (self.right || tap) || self.touch.walking())
     }
 
-    /// Single click: look at the item under the mouse; double click: use it (doors, talking…).
+    /// Single click: look at the item under the mouse; double click: use it (doors, talking…),
+    /// as the original; or the other way round (Settings: Click, ours: a single click uses).
+    /// Either way the single click waits out a double click's time first, so a double click
+    /// doesn't do both.
     /// With the Avatar held still by a script, things in the world aren't looked at or used
     /// (WORLD.C): a click only moves speech on (Beren's sentence can't be talked out of).
     pub(super) fn click(&mut self) {
@@ -87,10 +90,14 @@ impl App {
             self.dirty = true;
             return;
         }
-        if double {
-            self.use_thing(id);
-        } else {
-            self.pending_look = Some((id, now + DOUBLE_CLICK));
+        let single_uses = self.settings.click_uses;
+        match (double, single_uses) {
+            (true, false) => self.use_thing(id),
+            (true, true) => {
+                self.pending_look = None;
+                self.game.look(id);
+            }
+            (false, uses) => self.pending_look = Some((id, now + DOUBLE_CLICK, uses)),
         }
         self.last_click = if double { None } else { Some((id, now)) };
         self.dirty = true;
@@ -689,6 +696,34 @@ mod tests {
             .collect();
         assert_eq!(things.len(), 3);
         (app, chest, things)
+    }
+
+    /// A single click waits out a double click's time and then uses (ours, the default) or
+    /// looks (the original's way: Settings); a double click does the other at once, and not
+    /// the single click's as well.
+    #[test]
+    #[ignore]
+    fn a_single_click_uses_and_a_double_click_looks() {
+        let Ok(dir) = std::env::var("U8_DATA") else { return };
+        let (mut app, chest, _) = chest_by_the_avatar(&dir);
+        app.windows.grid = true;
+        app.windows.view = (640, 400);
+        let art = app.art.as_ref().unwrap();
+        app.windows.open(art, chest, 2, None, (640, 400));
+        let g = app.windows.grids(&app.game.data, art, &app.game.world).pop().unwrap();
+        let (id, c) = g.cells[0];
+        let s = app.view.scale as f64;
+        app.mouse = ((c[0] + c[2] / 2) as f64 * s, (c[1] + c[3] / 2) as f64 * s);
+        assert!(app.settings.click_uses, "a single click uses, to start with");
+        app.click();
+        assert!(matches!(app.pending_look, Some((i, _, true)) if i == id), "a use, once it's no double click");
+        app.click();
+        assert_eq!(app.pending_look, None, "a double click looks at once, and doesn't use too");
+        // The original's way round.
+        app.settings.click_uses = false;
+        app.last_click = None;
+        app.click();
+        assert!(matches!(app.pending_look, Some((i, _, false)) if i == id), "a look");
     }
 
     /// "Take all" puts everything in a chest into the Avatar's backpack.

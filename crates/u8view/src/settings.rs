@@ -60,6 +60,8 @@ pub struct Settings {
     pub minimap: bool,
     /// Where the music plays (see [`MusicDevice`]).
     pub music_device: MusicDevice,
+    /// A single click uses and a double click looks (ours); off, the original's way round.
+    pub click_uses: bool,
 }
 
 /// Where the music plays. The songs are General MIDI, and the GOG install's music card is
@@ -153,6 +155,7 @@ impl Default for Settings {
             item_grid: true,
             minimap: true,
             music_device: MusicDevice::default(),
+            click_uses: true,
         }
     }
 }
@@ -220,6 +223,7 @@ impl Settings {
                 "item_grid" => s.item_grid = on,
                 "minimap" => s.minimap = on,
                 "music_device" => s.music_device = MusicDevice::from_key(v).unwrap_or(s.music_device),
+                "click_uses" => s.click_uses = on,
                 _ => {}
             }
         }
@@ -239,7 +243,7 @@ impl Settings {
              version = 2\nupscaler = {}\nscale = {}\nzoom = {:.2}\nclassic_text = {}\nmusic = {}\neffects = {}\nfootsteps = {}\nvolume = {:.1}\nambience = {:.1}\n\
              cutaway = {}\nsmooth_camera = {}\nfullscreen = {}\nleft_handed = {}\ngamma = {:.1}\ncolour_fix = {}\ncheats = {}\nrestored = {}\n\
              discord = {}\ndata = {}\nfinished = {}\npad = {}\npad_speed = {:.1}\npad_deadzone = {:.2}\nswap_sticks = {}\ntouch_buttons = {}\nlanguage = {}\n\
-             speech_font = {}\nspeech_size = {}\nhealth_bars = {}\nvitals = {}\nitem_grid = {}\nminimap = {}\nmusic_device = {}\n",
+             speech_font = {}\nspeech_size = {}\nhealth_bars = {}\nvitals = {}\nitem_grid = {}\nminimap = {}\nmusic_device = {}\nclick_uses = {}\n",
             self.upscaler,
             self.scale,
             self.zoom,
@@ -272,7 +276,8 @@ impl Settings {
             self.vitals,
             self.item_grid,
             self.minimap,
-            self.music_device.key()
+            self.music_device.key(),
+            self.click_uses
         )
     }
 
@@ -336,6 +341,7 @@ mod tests {
             item_grid: false,
             minimap: false,
             music_device: MusicDevice::Fm,
+            click_uses: false,
             ..Default::default()
         };
         assert_eq!(Settings::parse(&s.to_text()), s);
