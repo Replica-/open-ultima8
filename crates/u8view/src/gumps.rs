@@ -4,7 +4,7 @@ use crate::art::GumpArt;
 use u8data::GameData;
 use u8engine::{
     equip::{holds, paperdoll_look},
-    world::World,
+    world::{World, AVATAR},
     ObjId,
 };
 use u8render::{text, Canvas, SpriteCache};
@@ -42,8 +42,24 @@ const GRID_PAD: i32 = 3;
 const GRID_BACK: [u8; 4] = [20, 16, 12, 255];
 const GRID_CELL_BACK: [u8; 4] = [46, 38, 28, 255];
 const GRID_EDGE: [u8; 4] = [92, 76, 52, 255];
+/// The line over the cells for the weights, and the "Take all" button under them (high).
+const GRID_HEAD: i32 = 20;
+const GRID_BUTTON: i32 = 13;
+const GRID_BUTTON_BACK: [u8; 4] = [78, 60, 36, 255];
 /// A grid's cells: the thing in each, and where ([x, y, w, h], game pixels).
-type Cells = Vec<(ObjId, [i32; 4])>;
+pub type Cells = Vec<(ObjId, [i32; 4])>;
+
+/// A bag's grid, where its parts are ([x, y, w, h], game pixels in the view).
+pub struct Grid {
+    pub bag: ObjId,
+    pub at: [i32; 4],
+    /// Where the weights are written.
+    pub head: [i32; 4],
+    rows: i32,
+    pub cells: Cells,
+    /// "Take all" (a bag that isn't the Avatar's).
+    pub take_all: Option<[i32; 4]>,
+}
 
 struct Win {
     item: ObjId,
@@ -119,6 +135,8 @@ pub enum Hit {
     Window(usize),
     /// The health and mana gauge.
     Gauge,
+    /// A bag's grid's "Take all".
+    TakeAll(ObjId),
 }
 
 #[derive(Default)]
@@ -265,44 +283,63 @@ impl Windows {
         Some([x - f.xoff, y - f.yoff, f.width as i32, f.height as i32])
     }
 
-    /// Where window `w`'s grid goes ([x, y, w, h], game pixels in the view) for `n` things: on
-    /// its right, else (no room in the view) its left; none on the paperdoll or with it off.
-    fn grid_rect(&self, art: &GumpArt, w: &Win, n: usize) -> Option<[i32; 4]> {
+    /// Window `w`'s grid (game pixels in the view): beside it on its right, else (no room in the
+    /// view) its left; a line for the weights over the cells, and under them "Take all" when
+    /// the bag isn't the Avatar's. None on the paperdoll or with the grid off.
+    fn grid_of(&self, gd: &GameData, art: &GumpArt, world: &World, w: &Win) -> Option<Grid> {
         if !self.grid || w.gump == PAPERDOLL {
             return None;
         }
-        let rows = (n as i32 + GRID_COLS - 1).div_euclid(GRID_COLS).max(1);
-        let (gw, gh) = (GRID_COLS * GRID_CELL + 2 * GRID_PAD, rows * GRID_CELL + 2 * GRID_PAD);
+        let items = w.contents(gd, world, self.editor);
+        let takes = !world.is_inside(w.item, AVATAR) && w.item != AVATAR;
+        let rows = (items.len() as i32 + GRID_COLS - 1).div_euclid(GRID_COLS).max(1);
+        let gw = GRID_COLS * GRID_CELL + 2 * GRID_PAD;
+        let gh = GRID_HEAD + rows * GRID_CELL + 2 * GRID_PAD + if takes { GRID_BUTTON + GRID_PAD } else { 0 };
         let (ww, _) = art.size(w.gump);
         let (vw, vh) = self.view;
         let right = w.at.0 + ww + 2;
         let x = if right + gw > vw && w.at.0 - gw - 2 >= 0 { w.at.0 - gw - 2 } else { right };
         let y = if vh > 0 { w.at.1.min(vh - gh).max(0) } else { w.at.1 };
-        Some([x, y, gw, gh])
-    }
-
-    /// Window `w`'s grid and its cells with the things in them ([x, y, w, h] each, game pixels).
-    fn grid_of(&self, gd: &GameData, art: &GumpArt, world: &World, w: &Win) -> Option<([i32; 4], Cells)> {
-        let items = w.contents(gd, world, self.editor);
-        let r = self.grid_rect(art, w, items.len())?;
+        let top = y + GRID_PAD + GRID_HEAD;
         let cell = |i: i32| {
             let (cx, cy) = (i % GRID_COLS, i / GRID_COLS);
-            [r[0] + GRID_PAD + cx * GRID_CELL, r[1] + GRID_PAD + cy * GRID_CELL, GRID_CELL, GRID_CELL]
+            [x + GRID_PAD + cx * GRID_CELL, top + cy * GRID_CELL, GRID_CELL, GRID_CELL]
         };
-        Some((r, items.into_iter().enumerate().map(|(i, id)| (id, cell(i as i32))).collect()))
+        let button = [x + GRID_PAD, top + rows * GRID_CELL + GRID_PAD, gw - 2 * GRID_PAD, GRID_BUTTON];
+        Some(Grid {
+            bag: w.item,
+            at: [x, y, gw, gh],
+            head: [x + GRID_PAD, y + GRID_PAD, gw - 2 * GRID_PAD, GRID_HEAD],
+            rows,
+            cells: items.into_iter().enumerate().map(|(i, id)| (id, cell(i as i32))).collect(),
+            take_all: takes.then_some(button),
+        })
     }
 
-    /// Every open bag's grid cells and what's in them, bottom window first (for the counts on
-    /// piles, drawn over the grid).
-    pub fn grid_cells(&self, gd: &GameData, art: &GumpArt, world: &World) -> Vec<(ObjId, [i32; 4])> {
-        self.wins.iter().filter_map(|w| self.grid_of(gd, art, world, w)).flat_map(|(_, c)| c).collect()
+    /// Every open bag's grid, bottom window first.
+    #[cfg(test)]
+    pub fn grids(&self, gd: &GameData, art: &GumpArt, world: &World) -> Vec<Grid> {
+        self.wins.iter().filter_map(|w| self.grid_of(gd, art, world, w)).collect()
     }
 
-    /// On window `w`'s grid at (x, y): Some(the thing in the cell there, if any).
-    fn grid_hit(&self, gd: &GameData, art: &GumpArt, world: &World, w: &Win, x: i32, y: i32) -> Option<Option<ObjId>> {
+    /// Every open bag's grid cells and what's in them, bottom window first.
+    #[cfg(test)]
+    pub fn grid_cells(&self, gd: &GameData, art: &GumpArt, world: &World) -> Cells {
+        self.grids(gd, art, world).into_iter().flat_map(|g| g.cells).collect()
+    }
+
+    /// On window `w`'s grid at (x, y): Some(what's there: a thing in a cell, "Take all", or the
+    /// grid itself as the window).
+    fn grid_hit(&self, gd: &GameData, art: &GumpArt, world: &World, i: usize, x: i32, y: i32) -> Option<Hit> {
         let inside = |r: &[i32; 4]| (r[0]..r[0] + r[2]).contains(&x) && (r[1]..r[1] + r[3]).contains(&y);
-        let (r, cells) = self.grid_of(gd, art, world, w)?;
-        inside(&r).then(|| cells.iter().find(|(_, c)| inside(c)).map(|&(id, _)| id))
+        let g = self.grid_of(gd, art, world, &self.wins[i])?;
+        if !inside(&g.at) {
+            return None;
+        }
+        if g.take_all.is_some_and(|b| inside(&b)) {
+            return Some(Hit::TakeAll(g.bag));
+        }
+        Some(g.cells.iter().find(|(_, c)| inside(c)).map_or(Hit::Window(i), |&(id, _)| Hit::Item(id)))
     }
 
     /// What an item dropped at (x, y) would do. Onto a bag in a window: go into that bag; onto a
@@ -330,8 +367,10 @@ impl Windows {
             }
             Hit::Window(i) => &self.wins[i],
             Hit::Gauge => return Some(Drop::Nowhere),
+            Hit::TakeAll(bag) => return Some(Drop::Into(bag, STOW_AT)),
         };
-        if self.grid_hit(gd, art, world, w, x, y).is_some() {
+        let i = self.wins.iter().position(|o| o.item == w.item).unwrap_or(0);
+        if self.grid_hit(gd, art, world, i, x, y).is_some() {
             return Some(Drop::Into(w.item, STOW_AT)); // (onto its grid: into the bag)
         }
         if w.gump == PAPERDOLL {
@@ -355,8 +394,8 @@ impl Windows {
         }
         for (i, w) in self.wins.iter().enumerate().rev() {
             // Its grid is drawn over it: a thing in a cell, or the grid itself (as the window).
-            if let Some(on) = self.grid_hit(gd, art, world, w, x, y) {
-                return Some(on.map_or(Hit::Window(i), Hit::Item));
+            if let Some(on) = self.grid_hit(gd, art, world, i, x, y) {
+                return Some(on);
             }
             for id in w.contents(gd, world, self.editor).into_iter().rev() {
                 let Some(r) = self.item_rect(gd, art, world, id) else { continue };
@@ -393,6 +432,7 @@ impl Windows {
         world: &World,
         cache: &mut SpriteCache,
         mut decorate: impl FnMut(&mut Canvas, &mut GumpArt, ObjId, u32, (i32, i32)),
+        mut label: impl FnMut(&mut Canvas, &Grid),
     ) {
         let s = art.scale() as i32;
         for w in &self.wins {
@@ -409,22 +449,28 @@ impl Windows {
                 let (x, y) = look.at;
                 canvas.blit(&sp, x * s - sp.xoff, y * s - sp.yoff);
             }
-            if let Some((r, cells)) = self.grid_of(gd, art, world, w) {
+            if let Some(g) = self.grid_of(gd, art, world, w) {
                 let ss = s as u32;
-                text::block(canvas, ss, r, GRID_BACK);
+                text::block(canvas, ss, g.at, GRID_BACK);
                 // (Every cell of its rows, the empty ones too.)
-                for i in 0..(r[3] - 2 * GRID_PAD) / GRID_CELL * GRID_COLS {
-                    let c = [r[0] + GRID_PAD + i % GRID_COLS * GRID_CELL, r[1] + GRID_PAD + i / GRID_COLS * GRID_CELL];
+                let top = g.head[1] + g.head[3];
+                for i in 0..g.rows * GRID_COLS {
+                    let c = [g.at[0] + GRID_PAD + i % GRID_COLS * GRID_CELL, top + i / GRID_COLS * GRID_CELL];
                     text::block(canvas, ss, [c[0], c[1], GRID_CELL, GRID_CELL], GRID_EDGE);
                     text::block(canvas, ss, [c[0] + 1, c[1] + 1, GRID_CELL - 2, GRID_CELL - 2], GRID_CELL_BACK);
                 }
-                for (id, c) in cells {
+                if let Some(b) = g.take_all {
+                    text::block(canvas, ss, b, GRID_EDGE);
+                    text::block(canvas, ss, [b[0] + 1, b[1] + 1, b[2] - 2, b[3] - 2], GRID_BUTTON_BACK);
+                }
+                for &(id, c) in &g.cells {
                     let Some(it) = world.get(id) else { continue };
                     let flip = it.flags & u8engine::world::item_flag::FLIPPED != 0;
                     let Some(sp) = cache.get(gd, it.shape, it.frame, flip) else { continue };
                     let inner = [(c[0] + 2) * s, (c[1] + 2) * s, (c[2] - 4) * s, (c[3] - 4) * s];
                     blit_fit(canvas, &sp, inner);
                 }
+                label(canvas, &g);
             }
         }
     }
@@ -554,11 +600,16 @@ mod tests {
             w.drop_target(&gd, &art, &world, c[0] - 1, c[1] + 1, 0).map(|d| matches!(d, Drop::Into(b, _) if b == bag)),
             Some(true)
         );
+        // Not the Avatar's: "Take all" under the cells, and the weights over them.
+        let g = w.grids(&gd, &art, &world).pop().unwrap();
+        let b = g.take_all.expect("Take all");
+        assert!(b[1] > c[1] + c[3] && g.head[1] + g.head[3] <= cells[0].1[1], "{:?} {:?} {:?}", g.head, c, b);
+        assert_eq!(w.hit(&gd, &art, &world, b[0] + b[2] / 2, b[1] + b[3] / 2), Some(Hit::TakeAll(bag)));
         let mut px = vec![0u8; (vw * vh * 4) as usize];
         let mut canvas = Canvas::new(&mut px, vw, vh);
         art.set_style(1, false);
         let mut cache = SpriteCache::unscaled();
-        w.draw(&mut canvas, &mut art, &gd, &world, &mut cache, |_, _, _, _, _| {});
+        w.draw(&mut canvas, &mut art, &gd, &world, &mut cache, |_, _, _, _, _| {}, |_, _| {});
         if let Ok(out) = std::env::var("U8_SHOTS") {
             let mut ppm = format!("P6 {vw} {vh} 255\n").into_bytes();
             px.chunks(4).for_each(|p| ppm.extend(&p[..3]));

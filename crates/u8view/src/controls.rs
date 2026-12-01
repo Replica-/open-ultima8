@@ -62,7 +62,7 @@ impl App {
         let in_window = self.art.as_ref().and_then(|a| self.windows.hit(&self.game.data, a, &self.game.world, gx, gy));
         let picked = match in_window {
             Some(gumps::Hit::Item(id)) => Some(id),
-            Some(gumps::Hit::Window(_) | gumps::Hit::Gauge) => return,
+            Some(gumps::Hit::Window(_) | gumps::Hit::Gauge | gumps::Hit::TakeAll(_)) => return,
             None if stasis => None,
             None => self.painter.pick(&self.game.data, &mut self.game.world, wx, wy, opts),
         };
@@ -165,7 +165,7 @@ impl App {
         let art = self.art.as_ref()?;
         match self.windows.hit(&self.game.data, art, &self.game.world, gx, gy) {
             Some(gumps::Hit::Item(id)) => Some(id),
-            Some(gumps::Hit::Window(_) | gumps::Hit::Gauge) => None,
+            Some(gumps::Hit::Window(_) | gumps::Hit::Gauge | gumps::Hit::TakeAll(_)) => None,
             None => self.painter.pick(&self.game.data, &mut self.game.world, wx, wy, opts),
         }
     }
@@ -313,7 +313,7 @@ impl App {
         let art = self.art.as_ref()?;
         let under = match self.windows.hit(&self.game.data, art, &self.game.world, gx, gy) {
             Some(gumps::Hit::Item(t)) => Some(t),
-            Some(gumps::Hit::Window(_) | gumps::Hit::Gauge) => None,
+            Some(gumps::Hit::Window(_) | gumps::Hit::Gauge | gumps::Hit::TakeAll(_)) => None,
             None => {
                 let all = self.painter.pick_all(&self.game.data, &mut self.game.world, wx, wy, true, opts);
                 all.into_iter().find(|&o| o != id)
@@ -363,6 +363,10 @@ impl App {
                 self.windows.item_of(i).unwrap_or(0)
             }
             Some(gumps::Hit::Gauge) => gumps::GAUGE_ID,
+            Some(gumps::Hit::TakeAll(bag)) => {
+                self.take_all(bag);
+                return true;
+            }
             _ => return false,
         };
         let now = Instant::now();
@@ -381,6 +385,46 @@ impl App {
         } else {
             self.last_win_click = Some((item, now));
             self.win_drag = Some((item, self.mouse));
+        }
+        self.dirty = true;
+        true
+    }
+
+    /// "Take all" on a bag's grid: everything in it into the Avatar's backpack, till something
+    /// won't go (too heavy, no room: said once).
+    pub(super) fn take_all(&mut self, bag: ObjId) {
+        let gd = &self.game.data;
+        let marker = |w: &u8engine::world::World, id| {
+            w.get(id).is_some_and(|it| gd.typeflags.get(it.shape).has(u8data::typeflag::flag::EDITOR))
+        };
+        let things: Vec<ObjId> =
+            self.game.world.contents(bag).into_iter().filter(|&id| !marker(&self.game.world, id)).collect();
+        if things.is_empty() {
+            return self.notice("There's nothing in it.");
+        }
+        for id in things {
+            if let Err(why) = self.game.can_pick_up(id).and_then(|()| self.game.stow(id)) {
+                self.notice(why);
+                break;
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// A right press on a thing in a bag that isn't the Avatar's (its window or its grid): take
+    /// it, into the backpack. True if it was one (the press is used up).
+    fn take_from_window(&mut self) -> bool {
+        let (gx, gy) = self.mouse_game();
+        let Some(art) = &self.art else { return false };
+        let Some(gumps::Hit::Item(id)) = self.windows.hit(&self.game.data, art, &self.game.world, gx, gy) else {
+            return false;
+        };
+        let w = &self.game.world;
+        if w.is_inside(id, AVATAR) || w.get(id).is_some_and(|it| it.npc != 0) {
+            return false; // (already his, or someone)
+        }
+        if let Err(why) = self.game.can_pick_up(id).and_then(|()| self.game.stow(id)) {
+            self.notice(why);
         }
         self.dirty = true;
         true
@@ -414,6 +458,10 @@ impl App {
         self.right = down;
         if down && self.targeting.is_some() {
             self.end_targeting(0); // never mind
+            return;
+        }
+        // On a thing in an open bag or chest: taken (ours).
+        if down && !self.left && !self.ui_blocking() && self.take_from_window() {
             return;
         }
         if down && self.controlling() && !self.ui_blocking() {
@@ -596,5 +644,88 @@ impl App {
         self.mouse_jump = true;
         self.left_jumped = self.left;
         self.press = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A chest by the Avatar, open, with a few light things in it (new game, save 0).
+    fn chest_by_the_avatar(dir: &str) -> (App, ObjId, Vec<ObjId>) {
+        let root = std::path::PathBuf::from(dir);
+        let game = u8engine::Game::open(&root, Some(0), None).unwrap();
+        let mut app = App::new(game, &root);
+        app.art = art::GumpArt::load(&root, &app.game.data.palette);
+        let (gd, w) = (&app.game.data, &mut app.game.world);
+        let tf = |s: u32| gd.typeflags.get(s);
+        let container = u8data::typeflag::family::CONTAINER;
+        let a = w.get(AVATAR).unwrap();
+        let chest = (1..2048)
+            .find(|&s| tf(s).family == container && !tf(s).has(u8data::typeflag::flag::FIXED) && tf(s).weight > 0)
+            .unwrap();
+        let chest =
+            w.add(gd, u8data::map::Item { shape: chest, x: a.x + 64, y: a.y, z: a.z, ..Default::default() }, true);
+        let light = |s: u32| {
+            let t = tf(s);
+            t.family == 0 && (1..=2).contains(&t.weight) && !t.has(u8data::typeflag::flag::FIXED) && t.volume > 0
+        };
+        let things: Vec<ObjId> = (100..2048u32)
+            .filter(|&s| light(s) && gd.shapes.frame(s, 0).is_some())
+            .step_by(11)
+            .take(3)
+            .map(|shape| {
+                let t = w.add(gd, u8data::map::Item { shape, ..Default::default() }, false);
+                w.move_inside(gd, t, chest, (10, 10));
+                t
+            })
+            .collect();
+        assert_eq!(things.len(), 3);
+        (app, chest, things)
+    }
+
+    /// "Take all" puts everything in a chest into the Avatar's backpack.
+    #[test]
+    #[ignore]
+    fn take_all_empties_a_chest_into_the_backpack() {
+        let Ok(dir) = std::env::var("U8_DATA") else { return };
+        let (mut app, chest, things) = chest_by_the_avatar(&dir);
+        let pack = app.game.backpack().expect("a backpack");
+        app.take_all(chest);
+        for t in things {
+            assert_eq!(app.game.world.container(t), Some(pack), "{t} in the backpack");
+        }
+        assert!(app.game.world.contents(chest).is_empty());
+    }
+
+    /// A right click on a thing in an open chest's grid takes it (and only that one); one on
+    /// the backpack's own things doesn't.
+    #[test]
+    #[ignore]
+    fn a_right_click_takes_a_thing_from_an_open_chest() {
+        let Ok(dir) = std::env::var("U8_DATA") else { return };
+        let (mut app, chest, things) = chest_by_the_avatar(&dir);
+        let pack = app.game.backpack().expect("a backpack");
+        app.windows.grid = true;
+        app.windows.view = (640, 400);
+        let art = app.art.as_ref().unwrap();
+        app.windows.open(art, chest, 2, None, (640, 400));
+        let g = app.windows.grids(&app.game.data, art, &app.game.world).pop().unwrap();
+        let (id, c) = g.cells[1];
+        let s = app.view.scale as f64;
+        app.mouse = ((c[0] + c[2] / 2) as f64 * s, (c[1] + c[3] / 2) as f64 * s);
+        assert!(app.take_from_window(), "taken");
+        assert_eq!(app.game.world.container(id), Some(pack));
+        let left: Vec<ObjId> = things.iter().copied().filter(|&t| t != id).collect();
+        assert!(left.iter().all(|&t| app.game.world.container(t) == Some(chest)), "the rest stay");
+        // Now the backpack's own: a right click there does nothing of the kind.
+        let art = app.art.as_ref().unwrap();
+        app.windows.close(chest);
+        app.windows.open(art, pack, 2, None, (640, 400));
+        let g = app.windows.grids(&app.game.data, art, &app.game.world).pop().unwrap();
+        assert!(g.take_all.is_none(), "no Take all on his own pack");
+        let (_, c) = g.cells[0];
+        app.mouse = ((c[0] + c[2] / 2) as f64 * s, (c[1] + c[3] / 2) as f64 * s);
+        assert!(!app.take_from_window());
     }
 }

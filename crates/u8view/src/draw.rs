@@ -349,15 +349,31 @@ impl App {
                     paperdoll_stats(canvas, art, ui_ss, ui, gd, (st, weighs(item), armour(item), stats_pressed), at);
                 }
             };
-            self.windows.draw(canvas, art, gd, &self.game.world, &mut self.ui_cache, stats);
-            // How many are in a pile, in the corner of its cell in a bag's grid.
-            if let Some(ui) = &self.ui {
-                for (id, c) in self.windows.grid_cells(gd, art, &game.world) {
+            // A bag's grid: what's in it weighs and what the Avatar carries of his most; "Take
+            // all"; how many are in a pile, in the corner of its cell.
+            let label = |canvas: &mut Canvas, g: &gumps::Grid| {
+                let Some(ui) = ui else { return };
+                let pal = &gd.palette;
+                let (carried, most) = game.load();
+                let lines = [format!("Weight {}", weighs(g.bag)), format!("Carry {carried}/{most}")];
+                for (n, line) in lines.iter().enumerate() {
+                    let img = small_text(ui, line, pal);
+                    let half = g.head[3] / 2;
+                    let y = g.head[1] + n as i32 * half + (half - img.h as i32) / 2;
+                    text::draw_plain(canvas, ui_ss, &img, g.head[0] + 1, y);
+                }
+                if let Some(b) = g.take_all {
+                    let img = small_text(ui, "Take all", pal);
+                    let (x, y) = (b[0] + (b[2] - img.w as i32) / 2, b[1] + (b[3] - img.h as i32) / 2);
+                    text::draw_plain(canvas, ui_ss, &img, x, y);
+                }
+                for &(id, c) in &g.cells {
                     let Some(it) = game.world.get(id).filter(|_| game.is_pile(id)) else { continue };
-                    let img = small_text(ui, &it.quality.to_string(), &gd.palette);
+                    let img = small_text(ui, &it.quality.to_string(), pal);
                     text::draw(canvas, ui_ss, &img, c[0] + c[2] - 2 - img.w as i32, c[1] + c[3] - 1 - img.h as i32);
                 }
-            }
+            };
+            self.windows.draw(canvas, art, gd, &self.game.world, &mut self.ui_cache, stats, label);
             if let Some(st) = self.game.stats.get(AVATAR) {
                 let bars = [(st.hp, st.max_hp()), (st.mana, st.max_mana())];
                 self.windows.draw_gauge(canvas, art, gd, ui_ss, bars);
