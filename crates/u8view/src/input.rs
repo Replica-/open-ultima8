@@ -35,6 +35,8 @@ pub enum Command {
     ZoomOut,
     PrevMap,
     NextMap,
+    /// M: the big map (ours).
+    Map,
     Recentre,
     StopScripts,
     Jump,
@@ -77,6 +79,7 @@ pub fn bind(k: KeyCode, m: Mods) -> Option<Command> {
         KeyCode::KeyI => Backpack,
         KeyCode::KeyZ => Paperdoll,
         KeyCode::KeyC => Combat,
+        KeyCode::KeyM => Map,
         KeyCode::Space => Jump,
         KeyCode::F1 => Settings,
         KeyCode::F2 => CycleUpscaler,

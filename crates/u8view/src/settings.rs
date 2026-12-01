@@ -56,6 +56,8 @@ pub struct Settings {
     pub vitals: bool,
     /// A grid of what's in a bag beside its window (ours).
     pub item_grid: bool,
+    /// The small map in the top-right corner (ours).
+    pub minimap: bool,
 }
 
 impl Default for Settings {
@@ -92,6 +94,7 @@ impl Default for Settings {
             health_bars: true,
             vitals: true,
             item_grid: true,
+            minimap: true,
         }
     }
 }
@@ -157,6 +160,7 @@ impl Settings {
                 "health_bars" => s.health_bars = on,
                 "vitals" => s.vitals = on,
                 "item_grid" => s.item_grid = on,
+                "minimap" => s.minimap = on,
                 _ => {}
             }
         }
@@ -176,7 +180,7 @@ impl Settings {
              version = 2\nupscaler = {}\nscale = {}\nzoom = {:.2}\nclassic_text = {}\nmusic = {}\neffects = {}\nfootsteps = {}\nvolume = {:.1}\nambience = {:.1}\n\
              cutaway = {}\nsmooth_camera = {}\nfullscreen = {}\nleft_handed = {}\ngamma = {:.1}\ncolour_fix = {}\ncheats = {}\nrestored = {}\n\
              discord = {}\ndata = {}\nfinished = {}\npad = {}\npad_speed = {:.1}\npad_deadzone = {:.2}\nswap_sticks = {}\ntouch_buttons = {}\nlanguage = {}\n\
-             speech_font = {}\nspeech_size = {}\nhealth_bars = {}\nvitals = {}\nitem_grid = {}\n",
+             speech_font = {}\nspeech_size = {}\nhealth_bars = {}\nvitals = {}\nitem_grid = {}\nminimap = {}\n",
             self.upscaler,
             self.scale,
             self.zoom,
@@ -207,7 +211,8 @@ impl Settings {
             self.speech_size,
             self.health_bars,
             self.vitals,
-            self.item_grid
+            self.item_grid,
+            self.minimap
         )
     }
 
@@ -269,6 +274,7 @@ mod tests {
             speech_size: 3,
             health_bars: false,
             item_grid: false,
+            minimap: false,
             ..Default::default()
         };
         assert_eq!(Settings::parse(&s.to_text()), s);

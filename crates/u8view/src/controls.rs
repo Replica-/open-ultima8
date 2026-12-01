@@ -502,6 +502,9 @@ impl App {
     /// The pointer moved to `p` (window pixels), by the mouse or the pad's stick: a window being
     /// dragged follows, a press becomes a drag, highlights follow.
     pub(super) fn moved_to(&mut self, p: (f64, f64)) {
+        if self.maps.big.is_some() {
+            return self.map_moved(p);
+        }
         if let Some((item, from)) = self.win_drag {
             let s = self.view.scale as f64;
             let (dx, dy) = (((p.0 - from.0) / s) as i32, ((p.1 - from.1) / s) as i32);
@@ -601,6 +604,10 @@ impl App {
                 _ => Some(crate::panel::Out::Close),
             };
             return self.panel_out(out);
+        }
+        if self.maps.big.is_some() {
+            let left = matches!((button, self.swapped), (MouseButton::Left, false) | (MouseButton::Right, true));
+            return self.map_button(left, button == MouseButton::Middle, down);
         }
         if self.menu_open() {
             if !down {

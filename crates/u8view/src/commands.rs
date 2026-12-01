@@ -137,6 +137,7 @@ impl App {
             Command::ZoomOut => self.zoom_by(-1.0),
             Command::PrevMap => self.change_map(-1),
             Command::NextMap => self.change_map(1),
+            Command::Map => self.open_map(),
             Command::Recentre => {
                 v.follow = self.game.avatar.is_some(); // back to following the Avatar
                 self.recentre();

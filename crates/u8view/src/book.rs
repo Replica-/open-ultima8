@@ -109,6 +109,7 @@ impl App {
             || self.roll.is_some()
             || self.film.is_some()
             || self.slider.is_some()
+            || self.maps.big.is_some()
     }
 
     /// Roll the credits or the quotes (from the main menu), to their own music.
@@ -154,7 +155,7 @@ impl App {
     }
 
     /// Nothing carries on under a menu: no held keys or buttons, no walking.
-    fn let_go_of_everything(&mut self) {
+    pub(super) fn let_go_of_everything(&mut self) {
         self.held.clear();
         self.pad.stop();
         (self.press, self.pan, self.left, self.right, self.dragging, self.step_until) =
@@ -271,6 +272,7 @@ impl App {
             HealthBars => ("Health bars", on(self.settings.health_bars)),
             Vitals => ("Hits and mana", if self.settings.vitals { "shown" } else { "hidden" }.into()),
             ItemGrid => ("Bag grid", on(self.settings.item_grid)),
+            Minimap => ("Small map", on(self.settings.minimap)),
             Cutaway => ("See inside buildings", on(v.cutaway)),
             Roofs => ("Roofs", if v.opts.roofs { "shown" } else { "hidden" }.into()),
             Follow => ("Camera", if v.follow { "on the Avatar" } else { "free" }.into()),
@@ -360,11 +362,12 @@ impl App {
                 }
             }
             // (Kept in `settings` itself, so written here: `keep_settings` sees no change.)
-            HealthBars | Vitals | ItemGrid => {
+            HealthBars | Vitals | ItemGrid | Minimap => {
                 let st = &mut self.settings;
                 flip(match s {
                     HealthBars => &mut st.health_bars,
                     Vitals => &mut st.vitals,
+                    Minimap => &mut st.minimap,
                     _ => &mut st.item_grid,
                 });
                 st.save();

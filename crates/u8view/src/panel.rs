@@ -40,6 +40,8 @@ pub enum Setting {
     HealthBars,
     Vitals,
     ItemGrid,
+    /// The small map in the corner (ours).
+    Minimap,
     Cutaway,
     Roofs,
     Follow,
@@ -61,8 +63,8 @@ pub const ON_TAB: [&[Setting]; 4] = {
         &[Music, Volume, Song, Effects, Footsteps, Ambience],
         &[Buttons, Pad, PadSpeed, Deadzone, SwapSticks, TouchButtons],
         &[
-            TextStyle, SpeechFont, SpeechSize, HealthBars, Vitals, ItemGrid, Cutaway, Roofs, Follow, Cheats, Restored,
-            Discord, Editor, Language,
+            TextStyle, SpeechFont, SpeechSize, HealthBars, Vitals, ItemGrid, Minimap, Cutaway, Roofs, Follow, Cheats,
+            Restored, Discord, Editor, Language,
         ],
     ]
 };
@@ -75,6 +77,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("Space", "jump"),
     ("C", "weapon out or away"),
     ("I / Z", "backpack / paperdoll"),
+    ("M", "the map (arrows: other areas)"),
     ("J", "the diary: save and load"),
     ("1-9", "pick a reply"),
     ("Esc", "the game menu"),
@@ -100,6 +103,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("Both buttons", "jump"),
     ("Left / double click", "look / use"),
     ("Left drag", "move a thing"),
+    ("Right, in a chest", "take a thing"),
     ("Left in combat", "block (while held)"),
     ("Double left, combat", "swing"),
     ("Double right, Avatar", "weapon out or away"),
@@ -424,7 +428,7 @@ mod tests {
         for (i, s) in all.iter().enumerate() {
             assert!(!all[i + 1..].contains(s), "{s:?} twice");
         }
-        assert_eq!(all.len(), 34);
+        assert_eq!(all.len(), 35);
     }
 
     /// The keys: up and down choose, left and right change (stopping at the ends), Enter goes on

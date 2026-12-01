@@ -1,0 +1,492 @@
+//! The map (ours): each area drawn whole from its scenery (FIXED.DAT, as `u8tool map` draws
+//! it), and halved again and again so it shows smooth however small. Big over the game (M):
+//! zoomed with the wheel, dragged about, area to area with the arrows; small in the top-right
+//! corner, round the Avatar.
+use std::collections::HashMap;
+use u8data::GameData;
+use u8engine::world::World;
+use u8render::{Canvas, DrawOpts, Painter, SpriteCache};
+
+/// The big map's zoom (interface pixels to a game pixel): at most, and a wheel notch's step.
+pub const MOST_ZOOM: f32 = 2.0;
+const ZOOM_STEP: f32 = 1.25;
+/// The small map's zoom, its size and its room from the view's top-right corner (interface
+/// pixels).
+pub const SMALL_ZOOM: f32 = 1.0 / 10.0;
+pub const SMALL_SIZE: (i32, i32) = (128, 96);
+pub const SMALL_MARGIN: i32 = 4;
+/// Room round the big map for its words (interface pixels).
+pub const BIG_TOP: i32 = 16;
+pub const BIG_EDGE: i32 = 6;
+/// Where nothing's drawn, and the edge round a map.
+pub const SEA: [u8; 4] = [8, 8, 12, 255];
+pub const EDGE: [u8; 4] = [92, 76, 52, 255];
+/// Pictures kept (each about 100 MB at its whole size): the Avatar's area and one more.
+const KEEP: usize = 2;
+
+/// One picture, at one size: RGBA, w×h.
+struct Level {
+    w: u32,
+    h: u32,
+    px: Vec<u8>,
+}
+
+/// An area drawn whole, at full size (a game pixel to a pixel) and halved down from it.
+pub struct Picture {
+    /// Where its top-left pixel is on the map's screen (game pixels).
+    pub origin: (i32, i32),
+    levels: Vec<Level>,
+}
+
+impl Picture {
+    /// Draw area `map` (None if it has nothing in it).
+    pub fn draw(gd: &GameData, map: u16) -> Option<Self> {
+        let mut world = World::build(gd, map);
+        if world.is_empty() {
+            return None;
+        }
+        let mut painter = Painter::new();
+        painter.sync(gd, &mut world, [0; 4]);
+        let b = painter.bounds();
+        let (w, h) = ((b[2] - b[0]).max(1) as u32, (b[3] - b[1]).max(1) as u32);
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        let mut canvas = Canvas::new(&mut px, w, h);
+        canvas.fill(SEA);
+        painter.draw(gd, &mut world, &mut SpriteCache::unscaled(), (b[0], b[1]), &mut canvas, DrawOpts::default());
+        let mut levels = vec![Level { w, h, px }];
+        while levels.last().is_some_and(|l| l.w > 64 && l.h > 64) {
+            let half = halve(levels.last().unwrap());
+            levels.push(half);
+        }
+        Some(Self { origin: (b[0], b[1]), levels })
+    }
+
+    /// Its size (game pixels).
+    pub fn size(&self) -> (u32, u32) {
+        (self.levels[0].w, self.levels[0].h)
+    }
+
+    /// Where a spot on the map's screen (game pixels) is in the picture.
+    pub fn spot(&self, (sx, sy): (i32, i32)) -> (f32, f32) {
+        ((sx - self.origin.0) as f32, (sy - self.origin.1) as f32)
+    }
+
+    /// Draw it into `r` ([x, y, w, h], canvas pixels) with picture point `centre` in the middle,
+    /// `k` canvas pixels to a game pixel, from the halving that's nearest that size.
+    pub fn show(&self, canvas: &mut Canvas, r: [i32; 4], centre: (f32, f32), k: f32) {
+        let level = ((1.0 / k).log2().floor().max(0.0) as usize).min(self.levels.len() - 1);
+        let l = &self.levels[level];
+        let lk = (1u32 << level) as f32; // (game pixels to one of its pixels)
+        let (cw, ch) = (canvas.w as i32, canvas.h as i32);
+        let (mx, my) = (r[0] as f32 + r[2] as f32 / 2.0, r[1] as f32 + r[3] as f32 / 2.0);
+        for y in r[1].max(0)..(r[1] + r[3]).min(ch) {
+            let py = ((centre.1 + (y as f32 + 0.5 - my) / k) / lk).floor() as i64;
+            let row = (y * cw) as usize;
+            for x in r[0].max(0)..(r[0] + r[2]).min(cw) {
+                let px = ((centre.0 + (x as f32 + 0.5 - mx) / k) / lk).floor() as i64;
+                let d = (row + x as usize) * 4;
+                let c = if px >= 0 && py >= 0 && (px as u32) < l.w && (py as u32) < l.h {
+                    let s = ((py as u32 * l.w + px as u32) * 4) as usize;
+                    [l.px[s], l.px[s + 1], l.px[s + 2], 255]
+                } else {
+                    SEA
+                };
+                canvas.px[d..d + 4].copy_from_slice(&c);
+            }
+        }
+    }
+}
+
+/// Half the size, each pixel the mean of four.
+fn halve(l: &Level) -> Level {
+    let (w, h) = (l.w.div_ceil(2), l.h.div_ceil(2));
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let mut sum = [0u32; 4];
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let (sx, sy) = ((2 * x + dx).min(l.w - 1), (2 * y + dy).min(l.h - 1));
+                let s = ((sy * l.w + sx) * 4) as usize;
+                for k in 0..4 {
+                    sum[k] += l.px[s + k] as u32;
+                }
+            }
+            let d = ((y * w + x) * 4) as usize;
+            for k in 0..4 {
+                px[d + k] = (sum[k] / 4) as u8;
+            }
+        }
+    }
+    Level { w, h, px }
+}
+
+/// The big map's state and the pictures drawn so far.
+#[derive(Default)]
+pub struct Maps {
+    /// The big map is up, showing this area.
+    pub big: Option<u16>,
+    /// What's in the big map's middle (picture pixels) and its zoom (interface pixels to a game
+    /// pixel).
+    pub centre: (f32, f32),
+    pub zoom: f32,
+    /// Dragging the big map from this mouse position (window pixels).
+    pub drag: Option<(f64, f64)>,
+    pictures: HashMap<u16, Picture>,
+    /// Areas with nothing to draw.
+    empty: Vec<u16>,
+    /// Areas drawn, most recently used last.
+    used: Vec<u16>,
+}
+
+impl Maps {
+    /// Area `map`'s picture, drawn if it isn't yet (None: nothing there). `keep` is the area not
+    /// to let go of (the Avatar's).
+    pub fn picture(&mut self, gd: &GameData, map: u16, keep: u16) -> Option<&Picture> {
+        if self.empty.contains(&map) {
+            return None;
+        }
+        if let std::collections::hash_map::Entry::Vacant(e) = self.pictures.entry(map) {
+            match Picture::draw(gd, map) {
+                Some(p) => _ = e.insert(p),
+                None => {
+                    self.empty.push(map);
+                    return None;
+                }
+            }
+        }
+        self.used.retain(|&m| m != map);
+        self.used.push(map);
+        while self.pictures.len() > KEEP {
+            let Some(i) = self.used.iter().position(|&m| m != keep && m != map) else { break };
+            let old = self.used.remove(i);
+            self.pictures.remove(&old);
+        }
+        self.pictures.get(&map)
+    }
+
+    /// The least zoom for a picture of `size` in a `view` (interface pixels): all of it shows.
+    pub fn least_zoom(size: (u32, u32), view: (i32, i32)) -> f32 {
+        let (w, h) = ((view.0 - 2 * BIG_EDGE).max(1) as f32, (view.1 - BIG_TOP - BIG_EDGE).max(1) as f32);
+        (w / size.0 as f32).min(h / size.1 as f32).min(MOST_ZOOM)
+    }
+
+    /// Zoom the big map by `notches` (out if negative) about `at` (interface pixels from the
+    /// map's middle), kept between all of it and [`MOST_ZOOM`].
+    pub fn zoom_by(&mut self, notches: f32, at: (f32, f32), least: f32) {
+        let to = (self.zoom * ZOOM_STEP.powf(notches)).clamp(least, MOST_ZOOM);
+        // (The spot under the pointer stays under it.)
+        let (ax, ay) = (self.centre.0 + at.0 / self.zoom, self.centre.1 + at.1 / self.zoom);
+        self.centre = (ax - at.0 / to, ay - at.1 / to);
+        self.zoom = to;
+    }
+}
+
+/// The next area along from `now` (`d` 1 on, -1 back, round the list).
+pub fn next_area(maps: &[u16], now: u16, d: i32) -> Option<u16> {
+    let i = maps.iter().position(|&m| m == now).unwrap_or(0) as i32;
+    let n = maps.len() as i32;
+    (n > 0).then(|| maps[(i + d).rem_euclid(n) as usize])
+}
+
+/// A mark where the Avatar is: a ring, white round red (canvas pixels, `s` to an interface pixel).
+pub fn mark(canvas: &mut Canvas, (x, y): (i32, i32), s: i32) {
+    let r = 3 * s;
+    for dy in -r - s..=r + s {
+        for dx in -r - s..=r + s {
+            let d2 = dx * dx + dy * dy;
+            let c = if d2 <= r * r {
+                [220, 30, 30, 255]
+            } else if d2 <= (r + s) * (r + s) {
+                [255, 255, 255, 255]
+            } else {
+                continue;
+            };
+            canvas.put(x + dx, y + dy, c);
+        }
+    }
+}
+
+/// Where the big map goes in a `vw`×`vh` view ([x, y, w, h], interface pixels).
+fn big_rect((vw, vh): (u32, u32)) -> [i32; 4] {
+    [BIG_EDGE, BIG_TOP, vw as i32 - 2 * BIG_EDGE, vh as i32 - BIG_TOP - BIG_EDGE]
+}
+
+/// Where the small map goes: the view's top-right corner.
+fn small_rect((vw, _): (u32, u32)) -> [i32; 4] {
+    [vw as i32 - SMALL_SIZE.0 - SMALL_MARGIN, SMALL_MARGIN, SMALL_SIZE.0, SMALL_SIZE.1]
+}
+
+/// An area's name: the place it's part of, and its number.
+fn area_name(map: u16) -> String {
+    format!("{} (area {map})", crate::presence::place(map))
+}
+
+impl crate::App {
+    /// Where the Avatar is on his area's screen (game pixels).
+    fn avatar_spot(&self) -> Option<(i32, i32)> {
+        self.game.world.get(crate::AVATAR).map(|a| u8render::project(a.x, a.y, a.z))
+    }
+
+    /// M: the big map of the Avatar's area, round him; M again (or Esc) puts it away. The game
+    /// waits meanwhile.
+    pub(super) fn open_map(&mut self) {
+        if self.maps.big.is_some() {
+            return self.close_map();
+        }
+        self.let_go_of_everything();
+        self.show_area(self.game.world.map());
+    }
+
+    pub(super) fn close_map(&mut self) {
+        (self.maps.big, self.maps.drag) = (None, None);
+        self.dirty = true;
+    }
+
+    /// Show area `map` big: round the Avatar if he's there (else its middle), as near as a
+    /// quarter-size, or all of it if that's bigger.
+    fn show_area(&mut self, map: u16) {
+        let here = self.game.world.map();
+        let (view, spot) = (self.view_size(), self.avatar_spot());
+        let Some(p) = self.maps.picture(&self.game.data, map, here) else {
+            return self.notice("There's no map of that.");
+        };
+        let size = p.size();
+        let centre = match spot.filter(|_| map == here) {
+            Some(s) => p.spot(s),
+            None => (size.0 as f32 / 2.0, size.1 as f32 / 2.0),
+        };
+        let least = Maps::least_zoom(size, (view.0 as i32, view.1 as i32));
+        (self.maps.big, self.maps.centre, self.maps.zoom) = (Some(map), centre, least.max(0.25));
+        self.dirty = true;
+    }
+
+    /// The least zoom for the big map's area now (all of it shows).
+    fn least_map_zoom(&mut self) -> f32 {
+        let (Some(map), here, view) = (self.maps.big, self.game.world.map(), self.view_size()) else { return 0.1 };
+        let size = self.maps.picture(&self.game.data, map, here).map_or((1, 1), |p| p.size());
+        Maps::least_zoom(size, (view.0 as i32, view.1 as i32))
+    }
+
+    /// A key while the big map is up: Esc or M put it away; the arrows (or A/D, Page Up/Down)
+    /// go area to area; Home back to the Avatar's; + and - zoom. Full screen, the settings and
+    /// quitting still work.
+    pub(super) fn map_key(&mut self, k: winit::keyboard::KeyCode) {
+        use winit::keyboard::KeyCode as K;
+        let Some(now) = self.maps.big else { return };
+        match k {
+            K::Escape | K::KeyM => self.close_map(),
+            K::ArrowLeft
+            | K::ArrowUp
+            | K::KeyA
+            | K::KeyW
+            | K::PageUp
+            | K::ArrowRight
+            | K::ArrowDown
+            | K::KeyD
+            | K::KeyS
+            | K::PageDown => {
+                let back = matches!(k, K::ArrowLeft | K::ArrowUp | K::KeyA | K::KeyW | K::PageUp);
+                if let Some(m) = next_area(self.game.maps(), now, if back { -1 } else { 1 }) {
+                    self.show_area(m);
+                }
+            }
+            K::Home => self.show_area(self.game.world.map()),
+            K::Equal | K::NumpadAdd | K::Minus | K::NumpadSubtract => {
+                let least = self.least_map_zoom();
+                let n = if matches!(k, K::Equal | K::NumpadAdd) { 1.0 } else { -1.0 };
+                self.maps.zoom_by(n, (0.0, 0.0), least);
+            }
+            _ => {
+                if let Some(c @ (crate::Command::Quit | crate::Command::Fullscreen | crate::Command::Settings)) =
+                    crate::input::bind(k, self.mods)
+                {
+                    self.command(c);
+                }
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// The mouse on the big map: the left (or middle) button drags it about; the right puts it
+    /// away.
+    pub(super) fn map_button(&mut self, left: bool, middle: bool, down: bool) {
+        match (left || middle, down) {
+            (true, true) => self.maps.drag = Some(self.mouse),
+            (true, false) => self.maps.drag = None,
+            (false, true) => self.close_map(),
+            _ => {}
+        }
+        if !down {
+            (self.left, self.right) = (false, false);
+        }
+    }
+
+    /// The wheel on the big map: zoom about the pointer.
+    pub(super) fn map_wheel(&mut self, notches: f32) {
+        let r = big_rect(self.view_size());
+        let (gx, gy) = self.mouse_game();
+        let at = ((gx - r[0]) as f32 - r[2] as f32 / 2.0, (gy - r[1]) as f32 - r[3] as f32 / 2.0);
+        let least = self.least_map_zoom();
+        self.maps.zoom_by(notches, at, least);
+        self.dirty = true;
+    }
+
+    /// The pointer moved over the big map: a drag moves it with the pointer.
+    pub(super) fn map_moved(&mut self, p: (f64, f64)) {
+        if let Some(from) = self.maps.drag {
+            let k = self.view.scale as f32 * self.maps.zoom; // (window pixels to a game pixel)
+            let (dx, dy) = ((p.0 - from.0) as f32 / k, (p.1 - from.1) as f32 / k);
+            self.maps.centre = (self.maps.centre.0 - dx, self.maps.centre.1 - dy);
+            self.maps.drag = Some(p);
+            self.dirty = true;
+        }
+        self.mouse = p;
+    }
+
+    /// The big map over everything (but the settings): the area, the Avatar's mark if he's in
+    /// it, its name and the keys over it.
+    pub(super) fn draw_big_map(&mut self, canvas: &mut Canvas, ui_ss: u32, (vw, vh): (u32, u32)) {
+        let Some(map) = self.maps.big else { return };
+        let (here, spot, s) = (self.game.world.map(), self.avatar_spot(), ui_ss as i32);
+        u8render::text::block(canvas, ui_ss, [0, 0, vw as i32, vh as i32], [0, 0, 0, 255]);
+        let r = big_rect((vw, vh));
+        u8render::text::block(canvas, ui_ss, [r[0] - 1, r[1] - 1, r[2] + 2, r[3] + 2], EDGE);
+        let (centre, zoom) = (self.maps.centre, self.maps.zoom);
+        let Some(p) = self.maps.picture(&self.game.data, map, here) else { return };
+        let rc = [r[0] * s, r[1] * s, r[2] * s, r[3] * s];
+        p.show(canvas, rc, centre, zoom * s as f32);
+        if let Some(a) = spot.filter(|_| map == here) {
+            let (ax, ay) = p.spot(a);
+            let x = rc[0] + rc[2] / 2 + ((ax - centre.0) * zoom * s as f32).round() as i32;
+            let y = rc[1] + rc[3] / 2 + ((ay - centre.1) * zoom * s as f32).round() as i32;
+            if (rc[0]..rc[0] + rc[2]).contains(&x) && (rc[1]..rc[1] + rc[3]).contains(&y) {
+                mark(canvas, (x, y), s);
+            }
+        }
+        let Some(ui) = &self.ui else { return };
+        let pal = &self.game.data.palette;
+        let name = crate::draw::small_text(ui, &area_name(map), pal);
+        u8render::text::draw_plain(canvas, ui_ss, &name, BIG_EDGE, (BIG_TOP - name.h as i32) / 2);
+        let help = "Arrows: other areas   Wheel: zoom   Drag: move   Home: here   M: close";
+        let help = crate::draw::small_text(ui, help, pal);
+        let x = (vw as i32 - BIG_EDGE - help.w as i32).max(BIG_EDGE + name.w as i32 + 12);
+        u8render::text::draw_plain(canvas, ui_ss, &help, x, (BIG_TOP - help.h as i32) / 2);
+    }
+
+    /// The small map in the top-right corner: the Avatar's area round him, his mark in the
+    /// middle, the place's name under it.
+    pub(super) fn draw_small_map(&mut self, canvas: &mut Canvas, ui_ss: u32, view: (u32, u32)) {
+        let (here, s) = (self.game.world.map(), ui_ss as i32);
+        let Some(spot) = self.avatar_spot() else { return };
+        let r = small_rect(view);
+        let Some(p) = self.maps.picture(&self.game.data, here, here) else { return };
+        u8render::text::block(canvas, ui_ss, [r[0] - 1, r[1] - 1, r[2] + 2, r[3] + 2], EDGE);
+        let rc = [r[0] * s, r[1] * s, r[2] * s, r[3] * s];
+        p.show(canvas, rc, p.spot(spot), SMALL_ZOOM * s as f32);
+        mark(canvas, (rc[0] + rc[2] / 2, rc[1] + rc[3] / 2), s.max(1));
+        let Some(ui) = &self.ui else { return };
+        let name = crate::draw::small_text(ui, crate::presence::place(here), &self.game.data.palette);
+        let (x, y) = (r[0] + (r[2] - name.w as i32) / 2, r[1] + r[3] + 2);
+        u8render::text::shade(canvas, ui_ss, [x - 2, y - 1, name.w as i32 + 4, name.h as i32 + 2]);
+        u8render::text::draw_plain(canvas, ui_ss, &name, x, y);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An area is drawn whole and halved down; shown, its middle is where it's put, and outside
+    /// it is the sea. With `U8_SHOTS` set, the big and small maps are written there as PPM.
+    #[test]
+    #[ignore] // needs U8 data
+    fn an_area_draws_whole_and_shows_at_any_zoom() {
+        let Ok(dir) = std::env::var("U8_DATA") else { return };
+        let gd = GameData::load_fixed(std::path::Path::new(&dir)).unwrap();
+        let t = std::time::Instant::now();
+        let p = Picture::draw(&gd, 40).expect("Tenebrae");
+        eprintln!("map 40 drawn in {:?}, {:?}, {} levels", t.elapsed(), p.size(), p.levels.len());
+        assert!(p.levels.len() > 4 && p.levels.last().unwrap().w <= 128);
+        let (w, h) = p.size();
+        let (vw, vh) = (320u32, 200u32);
+        let mut px = vec![0u8; (vw * vh * 4) as usize];
+        let mut canvas = Canvas::new(&mut px, vw, vh);
+        let all = Maps::least_zoom(p.size(), (vw as i32, vh as i32));
+        assert!(all * w as f32 <= vw as f32 && all * h as f32 <= vh as f32, "all of it fits");
+        p.show(&mut canvas, [0, 0, vw as i32, vh as i32], (w as f32 / 2.0, h as f32 / 2.0), all);
+        assert_eq!(&canvas.px[0..4], &SEA, "the corner's off the map");
+        if let Ok(out) = std::env::var("U8_SHOTS") {
+            let mut ppm = format!("P6 {vw} {vh} 255\n").into_bytes();
+            px.chunks(4).for_each(|p| ppm.extend(&p[..3]));
+            std::fs::write(format!("{out}/map_big.ppm"), ppm).unwrap();
+        }
+        // Zoomed in about a spot: that spot stays put.
+        let mut m = Maps { centre: (w as f32 / 2.0, h as f32 / 2.0), zoom: all, ..Default::default() };
+        let at = (40.0, -20.0);
+        let before = (m.centre.0 + at.0 / m.zoom, m.centre.1 + at.1 / m.zoom);
+        m.zoom_by(3.0, at, all);
+        let after = (m.centre.0 + at.0 / m.zoom, m.centre.1 + at.1 / m.zoom);
+        assert!((before.0 - after.0).abs() < 0.01 && (before.1 - after.1).abs() < 0.01);
+        assert!(m.zoom > all);
+        m.zoom_by(-100.0, at, all);
+        assert_eq!(m.zoom, all, "never smaller than all of it");
+        assert_eq!(next_area(&[3, 40, 41], 41, 1), Some(3));
+        assert_eq!(next_area(&[3, 40, 41], 3, -1), Some(41));
+    }
+
+    fn ppm(px: &[u8], (w, h): (u32, u32), name: &str) {
+        if let Ok(out) = std::env::var("U8_SHOTS") {
+            let mut ppm = format!("P6 {w} {h} 255\n").into_bytes();
+            px.chunks(4).for_each(|p| ppm.extend(&p[..3]));
+            std::fs::write(format!("{out}/{name}.ppm"), ppm).unwrap();
+        }
+    }
+
+    /// In the game (no window): M opens the big map on the Avatar's area with his mark; the
+    /// arrows go to other areas and Home back; the wheel zooms; Esc puts it away; the game waits
+    /// while it's up. The small map shows his area round him in the top-right corner.
+    #[test]
+    #[ignore] // needs U8 data
+    fn the_map_opens_switches_areas_and_closes() {
+        use winit::keyboard::KeyCode as K;
+        let Ok(dir) = std::env::var("U8_DATA") else { return };
+        let root = std::path::PathBuf::from(&dir);
+        let game = u8engine::Game::open(&root, Some(0), None).unwrap();
+        let mut app = crate::App::new(game, &root);
+        let here = app.game.world.map();
+        let waiting = app.menu_open(); // (as it was before)
+        app.command(crate::Command::Map);
+        assert_eq!(app.maps.big, Some(here), "the Avatar's area");
+        assert!(app.menu_open(), "the game waits");
+        let view = (640u32, 400u32);
+        let mut px = vec![0u8; (view.0 * view.1 * 4) as usize];
+        app.draw_big_map(&mut Canvas::new(&mut px, view.0, view.1), 1, view);
+        // His mark in the middle (the map opens round him): red.
+        let r = big_rect(view);
+        let (mx, my) = (r[0] + r[2] / 2, r[1] + r[3] / 2);
+        let at = ((my as u32 * view.0 + mx as u32) * 4) as usize;
+        assert_eq!(&px[at..at + 3], &[220, 30, 30], "his mark");
+        ppm(&px, view, "map_big_ingame");
+        let z = app.maps.zoom;
+        app.map_wheel(2.0);
+        assert!(app.maps.zoom > z, "the wheel zooms in");
+        app.map_key(K::ArrowRight);
+        let other = app.maps.big.unwrap();
+        assert_ne!(other, here, "another area");
+        app.draw_big_map(&mut Canvas::new(&mut px, view.0, view.1), 1, view);
+        ppm(&px, view, "map_big_other");
+        app.map_key(K::Home);
+        assert_eq!(app.maps.big, Some(here), "back to his");
+        app.map_key(K::Escape);
+        assert_eq!(app.maps.big, None);
+        assert_eq!(app.menu_open(), waiting, "as it was");
+        // The small map, over the corner of a view.
+        let mut px = vec![0u8; (view.0 * view.1 * 4) as usize];
+        app.draw_small_map(&mut Canvas::new(&mut px, view.0, view.1), 1, view);
+        let s = small_rect(view);
+        let (mx, my) = (s[0] + s[2] / 2, s[1] + s[3] / 2);
+        let at = ((my as u32 * view.0 + mx as u32) * 4) as usize;
+        assert_eq!(&px[at..at + 3], &[220, 30, 30], "his mark in the middle");
+        ppm(&px, view, "map_small");
+    }
+}

@@ -256,7 +256,8 @@ scenery), `people.rs`, `items.rs`, `combat.rs`, `attacks.rs` (how people answer 
   events), `frame.rs` (advancing the game, script events, sounds, dying), `draw.rs` (drawing a
   frame: `redraw` → `draw_frame` → the world, then `draw_overlay` with `draw_windows` and
   `draw_speech`, and ours: `draw_health_bars` over the hurt, `draw_vitals` the Avatar's hits and
-  mana; `present`), `view.rs` (the camera, interface size, zoom and looks, picked for the
+  mana; `present`), `mapview.rs` (ours: each area drawn whole from its scenery and halved down,
+  big on M — zoomed, dragged, area to area — or small in the top-right corner), `view.rs` (the camera, interface size, zoom and looks, picked for the
   screen until the player picks: `first_scale`, `first_zoom`), `gamedir.rs` (finding the game's
   files), `controls.rs` (the mouse), `commands.rs` (keys, save/load), `book.rs` (the game menu
   and the settings' values), `slider.rs` (the original's "how many?" for part of a pile).

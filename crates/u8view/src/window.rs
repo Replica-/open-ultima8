@@ -103,6 +103,13 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
+                if self.maps.big.is_some() && self.panel.is_none() {
+                    if !(event.repeat && matches!(k, winit::keyboard::KeyCode::Escape | winit::keyboard::KeyCode::KeyM))
+                    {
+                        self.map_key(k);
+                    }
+                    return;
+                }
                 if let Some(p) = &mut self.panel {
                     // The settings have the keyboard (and full screen and quit still work).
                     // (Held keys repeat only to move about: a held F1 or Esc doesn't close it.)
@@ -167,6 +174,13 @@ impl ApplicationHandler for App {
                     self.dirty = true;
                 }
                 self.moved_to((p.x, p.y));
+            }
+            WindowEvent::MouseWheel { delta, .. } if self.maps.big.is_some() => {
+                let steps = match delta {
+                    winit::event::MouseScrollDelta::LineDelta(_, y) => y,
+                    winit::event::MouseScrollDelta::PixelDelta(p) => p.y as f32 / 40.0,
+                };
+                self.map_wheel(steps);
             }
             WindowEvent::MouseWheel { delta, .. } if self.panel.is_some() => {
                 let y = match delta {

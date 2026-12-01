@@ -63,7 +63,7 @@ const VITALS_BAR: (i32, i32) = (50, 6);
 const SMALL_FONT: usize = 4;
 const SMALL_INK: [u8; 3] = [236, 226, 200];
 
-fn small_text(ui: &ui::ScriptUi, s: &str, pal: &u8data::palette::Palette) -> u8data::font::TextImage {
+pub(super) fn small_text(ui: &ui::ScriptUi, s: &str, pal: &u8data::palette::Palette) -> u8data::font::TextImage {
     let mut img = ui.text(SMALL_FONT, s, pal);
     img.rgba.chunks_exact_mut(4).filter(|p| p[3] > 0).for_each(|p| p[..3].copy_from_slice(&SMALL_INK));
     img
@@ -171,6 +171,7 @@ impl App {
     fn overlay_used(&self) -> bool {
         self.settings.vitals
             || self.settings.health_bars
+            || self.settings.minimap
             || !self.windows.items().is_empty()
             || self.windows.gauge.is_some()
             || self.item_drag.is_some()
@@ -188,7 +189,7 @@ impl App {
         let xbrz = self.view.mode == Mode::XbrzSprites;
         let world_ss = self.world_ss();
         let world_xbrz = xbrz && world_ss > 1;
-        let reading = self.ui.as_ref().is_some_and(|u| u.reading()) || self.panel.is_some();
+        let reading = self.ui.as_ref().is_some_and(|u| u.reading()) || self.panel.is_some() || self.maps.big.is_some();
         // (Speech in the readable type is set at the screen's resolution too.)
         let typed = self.ui.as_ref().is_some_and(|u| u.typed());
         let ui_ss = if xbrz || reading || typed { self.view.scale } else { 1 };
@@ -267,6 +268,9 @@ impl App {
         if self.settings.vitals {
             self.draw_vitals(canvas, ui_ss);
         }
+        if self.settings.minimap && self.maps.big.is_none() {
+            self.draw_small_map(canvas, ui_ss, (vw, vh));
+        }
         self.draw_windows(canvas, ui_ss);
         if let (Some(controls::Ghost::Window), Some(it)) =
             (self.drag_ghost, self.item_drag.and_then(|id| self.game.world.get(id)))
@@ -307,6 +311,7 @@ impl App {
                 text::draw_plain(canvas, ui_ss, &img, x, y);
             }
         }
+        self.draw_big_map(canvas, ui_ss, (vw, vh));
         if let Some(p) = &mut self.panel {
             p.draw(canvas, ui_ss, (vw, vh));
             if let Some(ui) = &mut self.ui {
