@@ -42,8 +42,9 @@
   They're plain charts: water blue, grass green, rock grey, earth brown, with people as dots
   (red: those who'd fight you). Both show only what you've seen, kept with each save.
 - **What to do next.** The big map (M) says what to do next in the main story along its foot,
-  worded only from what you'd know by then, with a gold star where it is (or an arrow at the
-  map's edge pointing its way). It follows the game's own story flags, and skipping a step or
+  worded only from what you'd know by then. Both maps show a gold star where it is (or an arrow
+  at the map's edge pointing its way), and when it's in another area they point to the way out
+  of this one that leads there. It follows the game's own story flags, and skipping a step or
   doing one out of order doesn't hold it back. F1 → Game → What to do next turns it off.
 - **See where you'd land.** Hold **Space** standing still: a ring shows where a jump towards the
   pointer would land (green), or a red cross where you can't reach or stand; let go to jump.
