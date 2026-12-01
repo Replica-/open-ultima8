@@ -1,6 +1,7 @@
-//! Audio: music (MUSIC.FLX through a SoundFont), sound effects (SOUND.FLX) and speech
-//! (SOUND/E<shape>.FLX), mixed into one cpal stream. Effects can be placed at an item: the
-//! viewer updates their volume and pan as the camera moves.
+//! Audio: music (MUSIC.FLX: out to the system's MIDI synth, through a SoundFont, or on the FM
+//! chip), sound effects (SOUND.FLX) and speech (SOUND/E<shape>.FLX), mixed into one cpal stream.
+//! Effects can be placed at an item: the viewer updates their volume and pan as the camera moves.
+pub use crate::settings::MusicDevice;
 use anyhow::{anyhow, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
@@ -150,16 +151,47 @@ fn background(sfx: u16, looping: bool) -> bool {
 fn sfx_level(sfx: u16, script: Option<f32>, looping: bool, ambience: f32) -> f32 {
     script.unwrap_or(1.0) * if background(sfx, looping) { AMBIENT * ambience } else { 1.0 }
 }
-/// The music's player: on the FM chip with the game's instruments (`fm`, if MUSIC.FLX has
-/// them), else through the SoundFont; either way the other if the one wanted can't be had.
-fn sequencer(music: Option<&Flex>, soundfont: Option<&Path>, fm: bool, rate: u32) -> Option<music::Sequencer> {
-    let chip = || Some(music::Sequencer::fm(u8data::fm::Library::from_music(music?)?, rate));
-    let font = || music::Sequencer::new(soundfont?, rate).map_err(|e| eprintln!("SoundFont not used: {e}")).ok();
-    if fm {
-        chip().or_else(font)
-    } else {
-        font().or_else(chip)
-    }
+/// The music's player on `want` (else the first of the others that can be had: the system's
+/// synth, the SoundFont, the FM chip), which it is, and the MIDI device's name if it's that.
+fn sequencer(
+    music: Option<&Flex>,
+    soundfont: Option<&Path>,
+    want: MusicDevice,
+    rate: u32,
+) -> Option<(music::Sequencer, MusicDevice, Option<String>)> {
+    let mut order = vec![want];
+    order.extend(MusicDevice::ALL.into_iter().filter(|&d| d != want));
+    order.into_iter().find_map(|d| {
+        let (seq, name) = match d {
+            MusicDevice::System => midi_port(rate).map(|(s, n)| (s, Some(n)))?,
+            MusicDevice::SoundFont => {
+                (music::Sequencer::new(soundfont?, rate).map_err(|e| eprintln!("SoundFont not used: {e}")).ok()?, None)
+            }
+            MusicDevice::Fm => (music::Sequencer::fm(u8data::fm::Library::from_music(music?)?, rate), None),
+        };
+        Some((seq, d, name))
+    })
+}
+
+/// The system's MIDI synth, as DOSBox sends the game's General MIDI to it (its MPU-401 to the
+/// default device): on Windows the Microsoft GS Wavetable Synth. Its name with it. (Not a
+/// "through" port, which only passes the music on to nothing.)
+fn midi_port(rate: u32) -> Option<(music::Sequencer, String)> {
+    let out = midir::MidiOutput::new("Open Ultima8").ok()?;
+    let ports = out.ports();
+    let name = |p: &midir::MidiOutputPort| out.port_name(p).unwrap_or_default();
+    let port = ports
+        .iter()
+        .find(|p| name(p).contains("GS Wavetable"))
+        .or_else(|| ports.iter().find(|p| !name(p).to_lowercase().contains("through")))?
+        .clone();
+    let n = name(&port);
+    let mut conn = out.connect(&port, "music").map_err(|e| eprintln!("MIDI {n} not used: {e}")).ok()?;
+    let send = move |m: [u8; 3]| {
+        let len = if matches!(m[0] & 0xF0, 0xC0 | 0xD0) { 2 } else { 3 };
+        _ = conn.send(&m[..len]);
+    };
+    Some((music::Sequencer::port(Box::new(send), rate), n))
 }
 
 const COMBAT_SONG: usize = 98;
@@ -183,11 +215,11 @@ pub struct Audio {
     pub sfx_on: bool,
     /// Footsteps heard (Settings: Footsteps).
     pub steps_on: bool,
-    /// Music can play (the FM chip with the game's instruments, or a SoundFont found).
+    /// Music can play (on the system's synth, the SoundFont, or the FM chip).
     pub music_ready: bool,
-    /// The music as a Sound Blaster plays it (the FM chip; Settings: Music sound), else through
-    /// the SoundFont, if one was found.
-    pub fm: bool,
+    /// Where it plays (Settings: Music sound), and the system's synth's name when it's that.
+    pub device: MusicDevice,
+    pub port: Option<String>,
     soundfont: Option<PathBuf>,
     /// Fighting (or dead): the combat music holds, the game's songs wait.
     combat: bool,
@@ -214,20 +246,20 @@ impl Audio {
             .unwrap_or_default();
         near.extend(crate::settings::dir());
         let soundfont = music::find_soundfont(data, &near);
-        // (General MIDI through the SoundFont to start with, as DOS sends it to a GM card, or the
-        // FM chip without one; the setting may change it.)
-        let seq = sequencer(music.as_ref(), soundfont.as_deref(), false, rate);
-        match &seq {
-            Some(s) if s.is_fm() => eprintln!("music: {} songs, Sound Blaster FM, {rate} Hz", songs.len()),
-            Some(_) => eprintln!(
-                "music: {} songs, SoundFont {}, {rate} Hz",
-                songs.len(),
-                soundfont.as_ref().unwrap().display()
-            ),
-            None => eprintln!("music disabled: no FM instruments in SOUND/MUSIC.FLX and no SoundFont"),
-        }
-        let fm = seq.as_ref().is_some_and(|s| s.is_fm());
-        mix.lock().unwrap().seq = seq;
+        // (Where it starts: the setting moves it once the settings are read.)
+        let seq = sequencer(music.as_ref(), soundfont.as_deref(), MusicDevice::default(), rate);
+        let (music_device, port) = match &seq {
+            Some((_, d, port)) => {
+                let on = port.clone().or_else(|| soundfont.as_ref().map(|s| s.display().to_string()));
+                eprintln!("music: {} songs, {} ({}), {rate} Hz", songs.len(), d.name(), on.unwrap_or_default());
+                (*d, port.clone())
+            }
+            None => {
+                eprintln!("music disabled: no MIDI synth, no SoundFont, no FM instruments in SOUND/MUSIC.FLX");
+                (MusicDevice::default(), None)
+            }
+        };
+        mix.lock().unwrap().seq = seq.map(|s| s.0);
         let effects = Bank::open(u8data::find_file(data, "SOUND/SOUND.FLX").ok());
         if effects.is_none() {
             eprintln!("sound effects disabled: no SOUND/SOUND.FLX");
@@ -243,7 +275,8 @@ impl Audio {
         let music_ready = mix.lock().unwrap().seq.is_some();
         Ok(Self {
             music_ready,
-            fm,
+            device: music_device,
+            port,
             soundfont,
             _stream: stream,
             mix,
@@ -271,22 +304,26 @@ impl Audio {
 
     // --- music ---
 
-    /// The music as a Sound Blaster plays it (`fm`), or through the SoundFont: the song playing
-    /// starts again on the other. (Without what it needs, it stays as it is.)
-    pub fn set_fm(&mut self, fm: bool) {
-        if fm == self.fm {
-            return;
+    /// Play the music on `device`: the song playing starts again there. (Without what it needs,
+    /// it stays where it is: false.)
+    pub fn set_device(&mut self, device: MusicDevice) -> bool {
+        if device == self.device && self.music_ready {
+            return true;
         }
-        let Some(seq) = sequencer(self.music.as_ref(), self.soundfont.as_deref(), fm, self.rate) else { return };
-        if seq.is_fm() != fm {
-            return; // (the other isn't there: no SoundFont, or no FM instruments)
+        let Some((seq, got, port)) = sequencer(self.music.as_ref(), self.soundfont.as_deref(), device, self.rate)
+        else {
+            return false;
+        };
+        if got != device {
+            return false; // (that one isn't there: no MIDI synth, no SoundFont, no FM instruments)
         }
-        self.fm = fm;
-        self.mixer().seq = Some(seq);
-        self.music_ready = true;
+        (self.device, self.port, self.music_ready) = (got, port, true);
+        let old = self.mixer().seq.replace(seq);
+        drop(old); // (a MIDI device let go of goes quiet)
         if !self.off {
             self.play(self.current);
         }
+        true
     }
 
     /// Play song `i` of `songs` (None = stop).
@@ -636,6 +673,19 @@ mod tests {
 
     /// A film silences the game, but a fire's loop started before it (as the docks' is, as a
     /// new game begins under the intro) crackles again after it; one-shots don't come back.
+    /// On Windows the music goes out to the Microsoft GS Wavetable Synth, as GOG's DOSBox sends
+    /// it (opening it only quietens it: nothing is heard); asked for, the others can be had too.
+    #[test]
+    #[ignore] // needs Windows' synth
+    fn windows_own_synth_plays_the_music() {
+        let (_, name) = midi_port(48000).expect("a MIDI synth");
+        eprintln!("MIDI out: {name}");
+        assert!(name.contains("GS Wavetable"), "{name}");
+        let (_, got, _) = sequencer(None, None, MusicDevice::System, 48000).unwrap();
+        assert_eq!(got, MusicDevice::System);
+        assert_eq!(MusicDevice::default(), MusicDevice::System, "the default on Windows");
+    }
+
     #[test]
     fn a_film_keeps_the_games_loops_for_after() {
         let mut m = Mixer { sfx_gain: 1.0, ..Default::default() };

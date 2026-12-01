@@ -40,7 +40,7 @@ impl App {
             a.change_volume(s.volume - a.volume);
             a.set_ambience(s.ambience);
             (a.sfx_on, a.steps_on) = (s.effects, s.footsteps);
-            a.set_fm(s.fm_music);
+            a.set_device(s.music_device);
             if !s.music {
                 a.music_off();
             }
@@ -81,8 +81,8 @@ impl App {
         };
         #[cfg(feature = "audio")]
         if let Some(a) = &self.audio {
-            (s.music, s.effects, s.footsteps, s.volume, s.ambience, s.fm_music) =
-                (a.music_on(), a.sfx_on, a.steps_on, a.volume, a.ambience, a.fm);
+            (s.music, s.effects, s.footsteps, s.volume, s.ambience, s.music_device) =
+                (a.music_on(), a.sfx_on, a.steps_on, a.volume, a.ambience, a.device);
         }
         s
     }
@@ -241,7 +241,7 @@ impl App {
                 ("Music", if a.music_ready { on(a.music_on()) } else { "none to play".into() })
             }
             #[cfg(feature = "audio")]
-            MusicSound => ("Music sound", if audio?.fm { "Sound Blaster FM" } else { "General MIDI" }.into()),
+            MusicSound => ("Music sound", audio?.device.name().into()),
             #[cfg(feature = "audio")]
             Volume => ("Music volume", tenths(audio?.volume)),
             #[cfg(feature = "audio")]
@@ -326,14 +326,16 @@ impl App {
                 }
             }
             Song => self.command(if d < 0 { Command::MusicPrev } else { Command::MusicNext }),
-            MusicSound =>
-            {
+            MusicSound => {
                 #[cfg(feature = "audio")]
                 if let Some(a) = &mut self.audio {
-                    let want = !a.fm;
-                    a.set_fm(want);
-                    if a.fm != want {
-                        self.notice(if want { "No FM instruments in MUSIC.FLX." } else { "No SoundFont found." });
+                    // (The next that can be had: one not there is passed over.)
+                    let mut want = a.device;
+                    for _ in 0..audio::MusicDevice::ALL.len() {
+                        want = want.step(if d < 0 { -1 } else { 1 });
+                        if a.set_device(want) {
+                            break;
+                        }
                     }
                 }
             }

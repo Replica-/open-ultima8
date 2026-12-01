@@ -144,6 +144,57 @@ pub fn parse_xmidi(d: &[u8], n: usize) -> Option<Vec<Event>> {
 enum Engine {
     SoundFont(Box<rustysynth::Synthesizer>),
     Fm(Box<crate::fm::FmSynth>),
+    /// Out to a MIDI device (the system's synth: Windows' GS Wavetable, as GOG's DOSBox sends it),
+    /// on time; nothing comes back to the mix.
+    Out(Box<Port>),
+}
+
+/// A MIDI device the music is sent to: its sink, the music's volume (each channel's own, as
+/// the song set it, scaled by it) and those volumes.
+#[cfg(feature = "synth")]
+struct Port {
+    send: MidiSink,
+    volume: f32,
+    channel_volume: [u8; 16],
+}
+
+/// Sends one short MIDI message (status, data1, data2) to a device.
+pub type MidiSink = Box<dyn FnMut([u8; 3]) + Send>;
+
+#[cfg(feature = "synth")]
+impl Port {
+    /// Every channel quiet and back to its defaults (GM's volume, 100).
+    fn reset(&mut self) {
+        for ch in 0..16u8 {
+            (self.send)([0xB0 | ch, 120, 0]); // all sounds off
+            (self.send)([0xB0 | ch, 121, 0]); // controllers back
+            (self.send)([0xB0 | ch, 123, 0]); // all notes off
+        }
+        self.channel_volume = [100; 16];
+        self.send_volumes();
+    }
+
+    fn send_volumes(&mut self) {
+        for ch in 0..16 {
+            let v = (self.channel_volume[ch] as f32 * self.volume).round().clamp(0.0, 127.0) as u8;
+            (self.send)([0xB0 | ch as u8, 7, v]);
+        }
+    }
+
+    fn midi(&mut self, status: u8, d1: u8, d2: u8) {
+        let (cmd, ch) = (status & 0xF0, (status & 0x0F) as usize);
+        match (cmd, d1) {
+            // (AIL's own controllers, bank select, loops and the like: its driver keeps them.)
+            (0xB0, 110..=120) => {}
+            (0xB0, 7) => {
+                self.channel_volume[ch] = d2;
+                let v = (d2 as f32 * self.volume).round().clamp(0.0, 127.0) as u8;
+                (self.send)([status, 7, v]);
+            }
+            (0xC0 | 0xD0, _) => (self.send)([status, d1, 0]),
+            _ => (self.send)([status, d1, d2]),
+        }
+    }
 }
 
 /// Plays decoded XMIDI through a synth (pure Rust apart from the FM chip's C; no system audio
@@ -177,13 +228,25 @@ impl Sequencer {
         Self::with(Engine::Fm(Box::new(crate::fm::FmSynth::new(library, rate))), rate)
     }
 
+    /// Out to a MIDI device through `send` (timed by the mix's `rate`, as the others).
+    pub fn port(send: MidiSink, rate: u32) -> Self {
+        let mut port = Port { send, volume: 1.0, channel_volume: [100; 16] };
+        port.reset();
+        Self::with(Engine::Out(Box::new(port)), rate)
+    }
+
     fn with(synth: Engine, rate: u32) -> Self {
         Self { synth, events: vec![], pos: 0, tick: 0.0, rate, looping: true }
     }
 
-    /// Is it the FM chip (else a SoundFont)?
+    /// Is it the FM chip?
     pub fn is_fm(&self) -> bool {
         matches!(self.synth, Engine::Fm(_))
+    }
+
+    /// Is it a MIDI device?
+    pub fn is_port(&self) -> bool {
+        matches!(self.synth, Engine::Out(_))
     }
 
     /// Start a song from the beginning (empty = silence).
@@ -191,6 +254,7 @@ impl Sequencer {
         match &mut self.synth {
             Engine::SoundFont(s) => s.reset(),
             Engine::Fm(s) => s.reset(),
+            Engine::Out(p) => p.reset(),
         }
         self.events = events;
         self.pos = 0;
@@ -201,6 +265,10 @@ impl Sequencer {
         match &mut self.synth {
             Engine::SoundFont(s) => s.set_master_volume(v),
             Engine::Fm(s) => s.set_volume(v),
+            Engine::Out(p) => {
+                p.volume = v;
+                p.send_volumes();
+            }
         }
     }
 
@@ -213,6 +281,7 @@ impl Sequencer {
         match &mut self.synth {
             Engine::SoundFont(s) => s.process_midi_message(ch as i32, cmd as i32, e.d1 as i32, e.d2 as i32),
             Engine::Fm(s) => s.midi(ch as usize, cmd, e.d1, e.d2),
+            Engine::Out(p) => p.midi(e.status, e.d1, e.d2),
         }
     }
 
@@ -220,6 +289,11 @@ impl Sequencer {
         match &mut self.synth {
             Engine::SoundFont(s) => s.note_off_all(false),
             Engine::Fm(s) => s.note_off_all(),
+            Engine::Out(p) => {
+                for ch in 0..16u8 {
+                    (p.send)([0xB0 | ch, 123, 0]);
+                }
+            }
         }
     }
 
@@ -242,10 +316,66 @@ impl Sequencer {
             match &mut self.synth {
                 Engine::SoundFont(s) => s.render(&mut left[i..i + n], &mut right[i..i + n]),
                 Engine::Fm(s) => s.render(&mut left[i..i + n], &mut right[i..i + n]),
+                Engine::Out(_) => {
+                    // (The device makes the sound: nothing here.)
+                    left[i..i + n].fill(0.0);
+                    right[i..i + n].fill(0.0);
+                }
             }
             self.tick += n as f64 * ticks_per_sample;
             i += n;
         }
+    }
+}
+
+/// A device let go of is left quiet (a note held when the music changed would sound on).
+#[cfg(feature = "synth")]
+impl Drop for Sequencer {
+    fn drop(&mut self) {
+        if let Engine::Out(p) = &mut self.synth {
+            p.reset();
+        }
+    }
+}
+
+#[cfg(all(test, feature = "synth"))]
+mod port_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    /// Out to a device: the song's messages go on time, its volumes scaled by the music's,
+    /// AIL's own controllers (bank select 114…) kept back; a new song (or letting go) quietens
+    /// every channel first; nothing comes back to the mix.
+    #[test]
+    fn songs_go_out_to_a_midi_device() {
+        let sent = Arc::new(Mutex::new(Vec::<[u8; 3]>::new()));
+        let log = sent.clone();
+        let mut seq = Sequencer::port(Box::new(move |m| log.lock().unwrap().push(m)), 1200);
+        seq.set_volume(0.5);
+        sent.lock().unwrap().clear();
+        let ev = |tick, status, d1, d2| Event { tick, status, d1, d2 };
+        seq.play(vec![
+            ev(0, 0xB0, 114, 1),
+            ev(0, 0xB0, 7, 120),
+            ev(0, 0xC0, 49, 0),
+            ev(10, 0x90, 60, 100),
+            ev(20, 0x80, 60, 0),
+        ]);
+        let quiet = sent.lock().unwrap().iter().filter(|m| m[1] == 123).count();
+        assert_eq!(quiet, 16, "every channel's notes off first");
+        sent.lock().unwrap().clear();
+        let (mut l, mut r) = (vec![1.0f32; 50], vec![1.0f32; 50]); // (1200 Hz: 10 samples a tick)
+        seq.render(&mut l, &mut r);
+        assert!(l.iter().chain(&r).all(|&v| v == 0.0), "the device sounds, not the mix");
+        let got = sent.lock().unwrap().clone();
+        assert_eq!(got, vec![[0xB0, 7, 60], [0xC0, 49, 0]], "volume halved; bank select kept back; the note not yet");
+        let (mut l, mut r) = (vec![0.0f32; 200], vec![0.0f32; 200]);
+        seq.render(&mut l, &mut r);
+        let got = sent.lock().unwrap().clone();
+        assert_eq!(&got[2..4], &[[0x90, 60, 100], [0x80, 60, 0]], "the note on time");
+        sent.lock().unwrap().clear();
+        drop(seq);
+        assert_eq!(sent.lock().unwrap().iter().filter(|m| m[1] == 120).count(), 16, "let go of: quiet");
     }
 }
 

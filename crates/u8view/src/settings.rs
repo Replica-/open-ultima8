@@ -58,9 +58,63 @@ pub struct Settings {
     pub item_grid: bool,
     /// The small map in the top-right corner (ours).
     pub minimap: bool,
-    /// The music as a Sound Blaster plays it (the FM chip), else General MIDI through a SoundFont
-    /// (as the GOG install sends it: its music card is "General MIDI MPU-401").
-    pub fm_music: bool,
+    /// Where the music plays (see [`MusicDevice`]).
+    pub music_device: MusicDevice,
+}
+
+/// Where the music plays. The songs are General MIDI, and the GOG install's music card is
+/// "General MIDI MPU-401", which its DOSBox sends to the system's own synth (on Windows the
+/// Microsoft GS Wavetable Synth): `System` is that, exactly. Or the songs' General MIDI through a
+/// SoundFont, or the game's FM instruments on an emulated Sound Blaster.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MusicDevice {
+    System,
+    SoundFont,
+    Fm,
+}
+
+impl MusicDevice {
+    pub const ALL: [Self; 3] = [Self::System, Self::SoundFont, Self::Fm];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::SoundFont => "soundfont",
+            Self::Fm => "fm",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|d| d.key() == s)
+    }
+
+    /// As the settings show it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::System if cfg!(windows) => "Windows synth (as DOSBox)",
+            Self::System => "System MIDI synth",
+            Self::SoundFont => "SoundFont",
+            Self::Fm => "Sound Blaster FM",
+        }
+    }
+
+    /// The next one along (`d` 1 on, -1 back, round).
+    pub fn step(self, d: i32) -> Self {
+        let i = Self::ALL.iter().position(|&m| m == self).unwrap_or(0) as i32;
+        Self::ALL[(i + d).rem_euclid(Self::ALL.len() as i32) as usize]
+    }
+}
+
+impl Default for MusicDevice {
+    /// Windows' own synth, as GOG's DOSBox plays it; elsewhere (no such synth as a rule) the
+    /// SoundFont.
+    fn default() -> Self {
+        if cfg!(windows) {
+            Self::System
+        } else {
+            Self::SoundFont
+        }
+    }
 }
 
 impl Default for Settings {
@@ -98,7 +152,7 @@ impl Default for Settings {
             vitals: true,
             item_grid: true,
             minimap: true,
-            fm_music: false,
+            music_device: MusicDevice::default(),
         }
     }
 }
@@ -165,7 +219,7 @@ impl Settings {
                 "vitals" => s.vitals = on,
                 "item_grid" => s.item_grid = on,
                 "minimap" => s.minimap = on,
-                "fm_music" => s.fm_music = on,
+                "music_device" => s.music_device = MusicDevice::from_key(v).unwrap_or(s.music_device),
                 _ => {}
             }
         }
@@ -185,7 +239,7 @@ impl Settings {
              version = 2\nupscaler = {}\nscale = {}\nzoom = {:.2}\nclassic_text = {}\nmusic = {}\neffects = {}\nfootsteps = {}\nvolume = {:.1}\nambience = {:.1}\n\
              cutaway = {}\nsmooth_camera = {}\nfullscreen = {}\nleft_handed = {}\ngamma = {:.1}\ncolour_fix = {}\ncheats = {}\nrestored = {}\n\
              discord = {}\ndata = {}\nfinished = {}\npad = {}\npad_speed = {:.1}\npad_deadzone = {:.2}\nswap_sticks = {}\ntouch_buttons = {}\nlanguage = {}\n\
-             speech_font = {}\nspeech_size = {}\nhealth_bars = {}\nvitals = {}\nitem_grid = {}\nminimap = {}\nfm_music = {}\n",
+             speech_font = {}\nspeech_size = {}\nhealth_bars = {}\nvitals = {}\nitem_grid = {}\nminimap = {}\nmusic_device = {}\n",
             self.upscaler,
             self.scale,
             self.zoom,
@@ -218,7 +272,7 @@ impl Settings {
             self.vitals,
             self.item_grid,
             self.minimap,
-            self.fm_music
+            self.music_device.key()
         )
     }
 
@@ -281,7 +335,7 @@ mod tests {
             health_bars: false,
             item_grid: false,
             minimap: false,
-            fm_music: true,
+            music_device: MusicDevice::Fm,
             ..Default::default()
         };
         assert_eq!(Settings::parse(&s.to_text()), s);
