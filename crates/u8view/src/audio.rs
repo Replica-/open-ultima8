@@ -37,10 +37,24 @@ struct Mixer {
     /// A song to go on to when the one playing (not looping) ends: after the fanfare.
     next: Option<Vec<music::Event>>,
     voices: Vec<Voice>,
+    /// The game's looping sounds (a fire, a fountain), set aside while a film shows: the
+    /// scripts started them once and won't again.
+    held: Vec<Voice>,
     sfx_gain: f32,
 }
 
 impl Mixer {
+    /// Everything stops but the game's looping sounds, kept aside (see [`Audio::hold_loops`]).
+    fn hold_loops(&mut self) {
+        let loops: Vec<Voice> = self.voices.drain(..).filter(|v| v.looping && matches!(v.kind, Kind::Sfx(_))).collect();
+        self.held.extend(loops);
+    }
+
+    /// What's playing stops, and the loops kept aside go on.
+    fn release_loops(&mut self) {
+        self.voices = std::mem::take(&mut self.held);
+    }
+
     fn render(&mut self, l: &mut [f32], r: &mut [f32]) {
         match &mut self.seq {
             Some(s) => {
@@ -102,11 +116,14 @@ impl Bank {
 
 /// MUSIC.FLX songs: fighting, an enemy falling, the Avatar dying (ScummVM's constants).
 /// Background sounds: looping effects (fireplaces, fountains: the scripts' playAmbientSFX) and
-/// the ones that repeat on their own ([`QUIETER`]), at a quarter of other effects, times the
-/// player's "Background sounds" setting. The original plays its loops at full volume and other
-/// effects at half (ScummVM's AudioProcess: 0xff against 0x80), so a fireplace drowns out
-/// everything near it; Ryan finds them far too loud there and here.
-const AMBIENT: f32 = 0.25;
+/// the ones that repeat on their own ([`QUIETER`]), as loud as other effects, times the player's
+/// "Background sounds" setting (half to start with). The original plays its loops at full volume
+/// and other effects at half (ScummVM's AudioProcess: 0xff against 0x80), so a fireplace drowns
+/// out everything near it; Ryan found them far too loud, but at a quarter of other effects (and
+/// half that to start with) the fire by the docks, where a new game begins, was lost under the
+/// music: at full, the setting now puts them level with other effects, as near the original as
+/// the mix goes without clipping.
+const AMBIENT: f32 = 1.0;
 
 /// Effects that repeat on their own and grate: background sounds too.
 /// Footsteps' levels against other effects, walking and running.
@@ -480,7 +497,19 @@ impl Audio {
 
     /// Stop every effect and line (e.g. leaving a map).
     pub fn hush(&mut self) {
-        self.mixer().voices.clear();
+        let mut mix = self.mixer();
+        mix.voices.clear();
+        mix.held.clear();
+    }
+
+    /// A film starts: everything stops, but the game's looping sounds are kept for after it.
+    pub fn hold_loops(&mut self) {
+        self.mixer().hold_loops();
+    }
+
+    /// The film is over: its sounds stop, and the game's looping sounds go on.
+    pub fn release_loops(&mut self) {
+        self.mixer().release_loops();
     }
 }
 
@@ -567,17 +596,36 @@ mod tests {
         assert!(l.iter().all(|&v| v == 0.25) && m.voices.len() == 1, "a loop keeps going");
     }
 
+    /// A film silences the game, but a fire's loop started before it (as the docks' is, as a
+    /// new game begins under the intro) crackles again after it; one-shots don't come back.
+    #[test]
+    fn a_film_keeps_the_games_loops_for_after() {
+        let mut m = Mixer { sfx_gain: 1.0, ..Default::default() };
+        m.voices.push(voice(vec![0.25], 1.0, true));
+        m.voices.push(voice(vec![0.5, 0.5], 1.0, false));
+        m.hold_loops();
+        let (mut l, mut r) = (vec![0.0; 4], vec![0.0; 4]);
+        m.render(&mut l, &mut r);
+        assert!(l.iter().all(|&v| v == 0.0), "silent during the film");
+        m.voices.push(voice(vec![0.75], 1.0, false)); // (the film's own sound)
+        m.release_loops();
+        assert_eq!(m.voices.len(), 1, "only the loop comes back");
+        m.render(&mut l, &mut r);
+        assert!(l.iter().all(|&v| v == 0.25), "and crackles on");
+    }
+
     #[test]
     fn background_sounds_are_quieter() {
         // Ryan: fireplaces (playAmbientSFX's loops) were far too loud next to everything else.
         assert_eq!(sfx_level(1, None, false, 0.0), 1.0, "other effects aren't background");
-        assert_eq!(sfx_level(0x86, None, true, 1.0), 0.25);
-        assert_eq!(sfx_level(0x86, Some(0.5), true, 1.0), 0.125, "a script's own volume still applies");
-        assert_eq!(sfx_level(0x86, None, true, 0.5), 0.125, "and the player's background level");
+        // (At full, level with other effects; the player's setting turns them down.)
+        assert_eq!(sfx_level(0x86, None, true, 1.0), 1.0);
+        assert_eq!(sfx_level(0x86, Some(0.5), true, 1.0), 0.5, "a script's own volume still applies");
+        assert_eq!(sfx_level(0x86, None, true, 0.5), 0.5, "and the player's background level");
         // And the dripping (one drip at a time) as a background sound too.
-        assert_eq!(sfx_level(0xa3, None, false, 1.0), 0.25);
+        assert_eq!(sfx_level(0xa3, None, false, 0.5), 0.5);
         // And the hourglass's tick.
-        assert_eq!(sfx_level(0x7a, None, false, 1.0), 0.25);
+        assert_eq!(sfx_level(0x7a, None, false, 0.5), 0.5);
     }
 
     /// The Guardian's lines (barked from object 666) are recorded in SOUND/E666.FLX.

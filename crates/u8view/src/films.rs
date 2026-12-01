@@ -64,7 +64,7 @@ impl App {
         #[cfg(feature = "audio")]
         if let Some(a) = &mut self.audio {
             back = a.wanted_track();
-            a.hush();
+            a.hold_loops(); // (a fire lit before the intro still crackles after it)
         }
         self.film = Some(Showing { film: Film::new(skf), after, back, sub: None });
         self.dirty = true;
@@ -77,7 +77,7 @@ impl App {
         let Some(s) = self.film.take() else { return };
         #[cfg(feature = "audio")]
         if let Some(a) = &mut self.audio {
-            a.hush();
+            a.release_loops();
             a.set_music_level(1.0);
             a.play_track(s.back);
         }
