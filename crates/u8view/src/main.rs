@@ -85,6 +85,8 @@ const PAD_POLL: Duration = Duration::from_millis(16);
 #[cfg(feature = "audio")]
 const HEARING: f32 = 480.0;
 const DOUBLE_CLICK: Duration = Duration::from_millis(450);
+/// How long the pointer rests on a thing before what it is shows (ours).
+const HOVER: Duration = Duration::from_millis(250);
 /// How long the red cross shows when something's out of reach.
 const CROSS_FLASH: Duration = Duration::from_millis(500);
 
@@ -227,10 +229,9 @@ struct App {
     /// Settings as last saved (written again whenever they change).
     settings: settings::Settings,
     mouse: (f64, f64),
-    last_click: Option<(ObjId, Instant)>,
-    /// A single click's look (or use, if a single click uses: Settings), held until it can't be a
-    /// double click any more (the original shows no name on a double click): what, when, a use.
-    pending_look: Option<(ObjId, Instant, bool)>,
+    /// The thing the pointer rests on, since when, and whether its look has been shown (ours: a
+    /// click uses; resting on a thing looks).
+    hover: Option<(ObjId, Instant, bool)>,
     /// Show the red cross cursor until then (something out of reach was used).
     cross_until: Option<Instant>,
     /// The Avatar was in combat stance last frame (going into it closes the paperdoll).
@@ -360,8 +361,7 @@ impl App {
             drag_cursor: None,
             settings: settings::Settings::default(),
             mouse: (0.0, 0.0),
-            last_click: None,
-            pending_look: None,
+            hover: None,
             cross_until: None,
             was_fighting: false,
             last_update: None,
@@ -415,7 +415,7 @@ impl App {
             ui.clear();
         }
         self.windows.close_all(); // item ids are per map
-        (self.item_drag, self.press_item, self.win_drag, self.pending_look) = (None, None, None, None);
+        (self.item_drag, self.press_item, self.win_drag, self.hover) = (None, None, None, None);
         (self.drag_ghost, self.drag_cursor) = (None, None);
         self.painter.sync(&self.game.data, &mut self.game.world, [0; 4]);
         self.view.follow = self.game.avatar.is_some();

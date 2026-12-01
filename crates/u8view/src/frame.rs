@@ -84,14 +84,7 @@ impl App {
                 input.aim = self.aim_point();
             }
         }
-        if self.pending_look.is_some_and(|(_, t, _)| now >= t) {
-            let (id, _, uses) = self.pending_look.take().unwrap();
-            match (uses, self.game.world.get(id).is_some()) {
-                (true, true) => self.use_thing(id),
-                (false, true) => _ = self.game.look(id),
-                _ => {}
-            }
-        }
+        self.hover(now);
         let (_, seen) = self.world_view();
         self.game.set_view(seen.0, seen.1); // (the fast area covers what's on screen)
         let status = self.game.update(dt, &input);

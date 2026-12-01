@@ -261,9 +261,6 @@ impl App {
                 return None;
             }
             Buttons => ("Mouse buttons", if self.swapped { "left-handed" } else { "right-handed" }.into()),
-            ClickUses => {
-                ("Click", if self.settings.click_uses { "use (double: look)" } else { "look (double: use)" }.into())
-            }
             Pad => ("Controller", on(pad?.on)),
             PadSpeed => ("Pointer speed", tenths(pad?.speed)),
             Deadzone => ("Stick dead zone", tenths(pad?.deadzone)),
@@ -381,10 +378,6 @@ impl App {
                 }
             }
             // (Kept in `settings` itself, so written here: `keep_settings` sees no change.)
-            ClickUses => {
-                self.settings.click_uses = !self.settings.click_uses;
-                self.settings.save(); // (kept in `settings` itself: `keep_settings` sees no change)
-            }
             HealthBars | Vitals | ItemGrid | Minimap => {
                 let st = &mut self.settings;
                 flip(match s {

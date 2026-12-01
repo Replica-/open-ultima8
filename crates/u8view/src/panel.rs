@@ -34,8 +34,6 @@ pub enum Setting {
     SwapSticks,
     /// The buttons a touch screen shows on the right edge.
     TouchButtons,
-    /// A single click uses, a double click looks (ours), or the original's way round.
-    ClickUses,
     TextStyle,
     /// Speech and replies in the readable type, and its size (ours).
     SpeechFont,
@@ -65,7 +63,7 @@ pub const ON_TAB: [&[Setting]; 4] = {
     [
         &[Upscaler, Scale, Zoom, Fullscreen, Brightness, ColourFix, SmoothCamera, FrameTime],
         &[Music, MusicSound, Volume, Song, Effects, Footsteps, Ambience],
-        &[Buttons, ClickUses, Pad, PadSpeed, Deadzone, SwapSticks, TouchButtons],
+        &[Buttons, Pad, PadSpeed, Deadzone, SwapSticks, TouchButtons],
         &[
             TextStyle, SpeechFont, SpeechSize, HealthBars, Vitals, ItemGrid, Minimap, Cutaway, Roofs, Follow, Cheats,
             Restored, Discord, Editor, Language,
@@ -105,7 +103,8 @@ pub const KEYS: &[(&str, &str)] = &[
     ("Hold right", "walk to the pointer (far: run)"),
     ("Tap right", "one careful step"),
     ("Both buttons", "jump"),
-    ("Left / double click", "use / look (Controls: Click)"),
+    ("Left click", "use"),
+    ("Rest the pointer on it", "what it is"),
     ("Left drag", "move a thing"),
     ("Right, in a chest", "take a thing"),
     ("Left in combat", "block (while held)"),
@@ -126,7 +125,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("L3 / R3", "recentre / pointer to the Avatar"),
     ("D-pad", "walk; move the choice in menus"),
     ("", "Touch"),
-    ("Tap / double tap", "use / look (as a click)"),
+    ("Tap", "use"),
     ("Press and slide", "drag a thing"),
     ("Hold on the ground", "walk to the finger"),
     ("Second finger tap", "jump, while walking"),
@@ -432,7 +431,7 @@ mod tests {
         for (i, s) in all.iter().enumerate() {
             assert!(!all[i + 1..].contains(s), "{s:?} twice");
         }
-        assert_eq!(all.len(), 37);
+        assert_eq!(all.len(), 36);
     }
 
     /// The keys: up and down choose, left and right change (stopping at the ends), Enter goes on

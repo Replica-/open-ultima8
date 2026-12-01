@@ -48,12 +48,11 @@ impl App {
         pad::steer(self.pad.walk(), aim, !waiting && (self.right || tap) || self.touch.walking())
     }
 
-    /// Single click: look at the item under the mouse; double click: use it (doors, talking…),
-    /// as the original; or the other way round (Settings: Click, ours: a single click uses).
-    /// Either way the single click waits out a double click's time first, so a double click
-    /// doesn't do both.
-    /// With the Avatar held still by a script, things in the world aren't looked at or used
-    /// (WORLD.C): a click only moves speech on (Beren's sentence can't be talked out of).
+    /// A click uses the item under the mouse at once (doors, talking…; ours: the original looked
+    /// on a click and used on a double click; looking is now the pointer resting on it, see
+    /// `hover`). Speech over things is put away first. A click on nothing moves speech on.
+    /// With the Avatar held still by a script, things in the world aren't used (WORLD.C): a
+    /// click only moves speech on (Beren's sentence can't be talked out of).
     pub(super) fn click(&mut self) {
         let ((gx, gy), (wx, wy), opts) = (self.mouse_game(), self.mouse_world(), self.view.opts);
         let stasis = self.game.in_stasis();
@@ -78,29 +77,42 @@ impl App {
             }
             return;
         };
-        let now = Instant::now();
-        let double = self.last_click.is_some_and(|(i, t)| i == id && now - t < DOUBLE_CLICK);
-        // A single click during speech just skips it (but still counts towards a double click).
-        if !double && ui.skip_barks(&mut scripts.vm) {
+        if ui.skip_barks(&mut scripts.vm) {
             #[cfg(feature = "audio")]
             if let Some(a) = &mut self.audio {
                 a.stop_speech();
             }
-            self.last_click = Some((id, now));
-            self.dirty = true;
-            return;
         }
-        let single_uses = self.settings.click_uses;
-        match (double, single_uses) {
-            (true, false) => self.use_thing(id),
-            (true, true) => {
-                self.pending_look = None;
-                self.game.look(id);
-            }
-            (false, uses) => self.pending_look = Some((id, now + DOUBLE_CLICK, uses)),
-        }
-        self.last_click = if double { None } else { Some((id, now)) };
+        self.use_thing(id);
+        self.hover = Some((id, Instant::now(), true)); // (no description over what was just used)
         self.dirty = true;
+    }
+
+    /// The pointer resting on a thing (a moment, `HOVER`) shows what it is: its look, as a
+    /// click did in the original (ours). Once per thing till the pointer leaves it; not the
+    /// Avatar, not in a scene, a conversation, a menu or while carrying something.
+    pub(super) fn hover(&mut self, now: Instant) {
+        let quiet = self.menu_open()
+            || self.ui_blocking()
+            || self.game.in_stasis()
+            || self.item_drag.is_some()
+            || self.press.is_some()
+            || self.targeting.is_some()
+            || !self.focused;
+        let under = if quiet { None } else { self.thing_under_mouse().filter(|&id| id != AVATAR) };
+        match (under, self.hover) {
+            (None, _) => self.hover = None,
+            (Some(id), Some((h, _, _))) if h != id => self.hover = Some((id, now, false)),
+            (Some(id), None) => self.hover = Some((id, now, false)),
+            (Some(id), Some((_, since, false))) if now - since >= HOVER => {
+                self.hover = Some((id, since, true));
+                if self.game.world.get(id).is_some() {
+                    self.game.look(id);
+                    self.dirty = true;
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Is `id` out in the world while a script holds the Avatar still (no using or taking it;
@@ -112,7 +124,6 @@ impl App {
     /// Use `id` (a double click, the pad's X): open, talk, search a body; out of reach, the red
     /// cross for a moment.
     pub(super) fn use_thing(&mut self, id: ObjId) {
-        self.pending_look = None;
         if self.held_still(id) {
             return;
         }
@@ -418,7 +429,7 @@ impl App {
         self.dirty = true;
     }
 
-    /// A right press on a thing in a bag that isn't the Avatar's (its window or its grid): take
+    /// A right press on a thing in a bag that isn't the backpack (its window or its grid): take
     /// it, into the backpack. True if it was one (the press is used up).
     fn take_from_window(&mut self) -> bool {
         let (gx, gy) = self.mouse_game();
@@ -426,9 +437,12 @@ impl App {
         let Some(gumps::Hit::Item(id)) = self.windows.hit(&self.game.data, art, &self.game.world, gx, gy) else {
             return false;
         };
-        let w = &self.game.world;
-        if w.is_inside(id, AVATAR) || w.get(id).is_some_and(|it| it.npc != 0) {
-            return false; // (already his, or someone)
+        // (Not what's in the backpack or worn already, nor someone; from a bag he carries, out
+        // into the backpack.)
+        let (w, pack) = (&self.game.world, self.game.backpack());
+        let parent = w.container(id);
+        if parent == Some(AVATAR) || parent == pack || w.get(id).is_some_and(|it| it.npc != 0) {
+            return false;
         }
         if let Err(why) = self.game.can_pick_up(id).and_then(|()| self.game.stow(id)) {
             self.notice(why);
@@ -698,14 +712,15 @@ mod tests {
         (app, chest, things)
     }
 
-    /// A single click waits out a double click's time and then uses (ours, the default) or
-    /// looks (the original's way: Settings); a double click does the other at once, and not
-    /// the single click's as well.
+    /// The pointer resting on a thing a moment shows what it is (its look, once, till the pointer
+    /// leaves it); a click uses it at once (and shows no look after).
     #[test]
     #[ignore]
-    fn a_single_click_uses_and_a_double_click_looks() {
+    fn resting_on_a_thing_looks_and_a_click_uses() {
         let Ok(dir) = std::env::var("U8_DATA") else { return };
         let (mut app, chest, _) = chest_by_the_avatar(&dir);
+        (app.menu, app.film, app.focused) = (None, None, true);
+        app.game.set_avatar_name("Avatar");
         app.windows.grid = true;
         app.windows.view = (640, 400);
         let art = app.art.as_ref().unwrap();
@@ -714,16 +729,62 @@ mod tests {
         let (id, c) = g.cells[0];
         let s = app.view.scale as f64;
         app.mouse = ((c[0] + c[2] / 2) as f64 * s, (c[1] + c[3] / 2) as f64 * s);
-        assert!(app.settings.click_uses, "a single click uses, to start with");
+        let t = Instant::now();
+        app.hover(t);
+        assert_eq!(app.hover, Some((id, t, false)), "resting on it");
+        app.hover(t + HOVER / 2);
+        assert_eq!(app.hover, Some((id, t, false)), "not yet");
+        app.hover(t + HOVER);
+        assert_eq!(app.hover, Some((id, t, true)), "its look shown");
+        app.hover = None;
         app.click();
-        assert!(matches!(app.pending_look, Some((i, _, true)) if i == id), "a use, once it's no double click");
-        app.click();
-        assert_eq!(app.pending_look, None, "a double click looks at once, and doesn't use too");
-        // The original's way round.
-        app.settings.click_uses = false;
-        app.last_click = None;
-        app.click();
-        assert!(matches!(app.pending_look, Some((i, _, false)) if i == id), "a look");
+        assert!(matches!(app.hover, Some((i, _, true)) if i == id), "used at once, no look after");
+        // Off it: forgotten.
+        app.mouse = (0.0, 0.0);
+        app.windows.close(chest);
+        app.hover(t + HOVER * 3);
+        assert!(app.hover.is_none_or(|h| h.0 != id));
+    }
+
+    /// A chest the Avatar carries (in his backpack) has "Take all" too: what's in it comes out
+    /// into the backpack; and a right click takes one thing out of it. The backpack itself has
+    /// none.
+    #[test]
+    #[ignore]
+    fn a_carried_chest_empties_into_the_backpack() {
+        let Ok(dir) = std::env::var("U8_DATA") else { return };
+        let (mut app, chest, things) = chest_by_the_avatar(&dir);
+        let pack = app.game.backpack().expect("a backpack");
+        // (A small bag, so the backpack has room for what comes out of it.)
+        let gd = &app.game.data;
+        let bag = (1..2048)
+            .filter(|&s| {
+                let t = gd.typeflags.get(s);
+                t.family == u8data::typeflag::family::CONTAINER && t.volume > 0 && gd.shapes.frame(s, 0).is_some()
+            })
+            .min_by_key(|&s| gd.typeflags.get(s).volume)
+            .unwrap();
+        let it = app.game.world.get(chest).unwrap();
+        app.game.world.set(gd, chest, u8data::map::Item { shape: bag, ..it });
+        app.game.world.move_inside(&app.game.data, chest, pack, (10, 10));
+        app.windows.grid = true;
+        app.windows.view = (640, 400);
+        let art = app.art.as_ref().unwrap();
+        app.windows.open(art, pack, 2, None, (640, 400));
+        app.windows.open(art, chest, 2, Some(pack), (640, 400));
+        let grids = app.windows.grids(&app.game.data, art, &app.game.world);
+        let of = |bag| grids.iter().find(|g| g.bag == bag).unwrap();
+        assert!(of(pack).take_all.is_none(), "not on the backpack itself");
+        assert!(of(chest).take_all.is_some(), "on a chest carried in it");
+        let (first, c) = of(chest).cells[0];
+        let s = app.view.scale as f64;
+        app.mouse = ((c[0] + c[2] / 2) as f64 * s, (c[1] + c[3] / 2) as f64 * s);
+        assert!(app.take_from_window(), "a right click takes one out");
+        assert_eq!(app.game.world.container(first), Some(pack));
+        app.take_all(chest);
+        for t in things {
+            assert_eq!(app.game.world.container(t), Some(pack), "{t} out into the backpack");
+        }
     }
 
     /// "Take all" puts everything in a chest into the Avatar's backpack.

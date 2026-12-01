@@ -57,7 +57,7 @@ pub struct Grid {
     pub head: [i32; 4],
     rows: i32,
     pub cells: Cells,
-    /// "Take all" (a bag that isn't the Avatar's).
+    /// "Take all" (any bag but the backpack itself).
     pub take_all: Option<[i32; 4]>,
 }
 
@@ -285,13 +285,14 @@ impl Windows {
 
     /// Window `w`'s grid (game pixels in the view): beside it on its right, else (no room in the
     /// view) its left; a line for the weights over the cells, and under them "Take all" when
-    /// the bag isn't the Avatar's. None on the paperdoll or with the grid off.
+    /// the bag isn't the backpack itself. None on the paperdoll or with the grid off.
     fn grid_of(&self, gd: &GameData, art: &GumpArt, world: &World, w: &Win) -> Option<Grid> {
         if !self.grid || w.gump == PAPERDOLL {
             return None;
         }
         let items = w.contents(gd, world, self.editor);
-        let takes = !world.is_inside(w.item, AVATAR) && w.item != AVATAR;
+        // ("Take all" on any bag but the backpack itself: one carried empties into the backpack.)
+        let takes = w.item != AVATAR && world.container(w.item) != Some(AVATAR);
         let rows = (items.len() as i32 + GRID_COLS - 1).div_euclid(GRID_COLS).max(1);
         let gw = GRID_COLS * GRID_CELL + 2 * GRID_PAD;
         let gh = GRID_HEAD + rows * GRID_CELL + 2 * GRID_PAD + if takes { GRID_BUTTON + GRID_PAD } else { 0 };
