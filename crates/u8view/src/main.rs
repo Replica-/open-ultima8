@@ -404,6 +404,8 @@ impl App {
             app.open_menu(menu::Page::Name); // the game waits until the Avatar has a name
         }
         app.on_map_loaded();
+        // What the map had seen of the game played last (nothing, for a new one).
+        app.load_fog(if app.game.needs_name() { Some(0) } else { None });
         app
     }
 

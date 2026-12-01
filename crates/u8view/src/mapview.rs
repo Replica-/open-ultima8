@@ -72,22 +72,48 @@ impl Picture {
     }
 
     /// Draw it into `r` ([x, y, w, h], canvas pixels) with picture point `centre` in the middle,
-    /// `k` canvas pixels to a game pixel, from the halving that's nearest that size.
-    pub fn show(&self, canvas: &mut Canvas, r: [i32; 4], centre: (f32, f32), k: f32) {
+    /// `k` canvas pixels to a game pixel, from the halving that's nearest that size; only what's
+    /// been `seen` (squares of [`FOG_CELL`] on the map's screen), the rest fog.
+    pub fn show(&self, canvas: &mut Canvas, r: [i32; 4], centre: (f32, f32), k: f32, seen: &Seen) {
         let level = ((1.0 / k).log2().floor().max(0.0) as usize).min(self.levels.len() - 1);
         let l = &self.levels[level];
         let lk = (1u32 << level) as f32; // (game pixels to one of its pixels)
+                                         // The seen squares over the picture, looked up by place rather than hashed per pixel.
+        let (w, h) = self.size();
+        let (c0, r0) = (self.origin.0.div_euclid(FOG_CELL), self.origin.1.div_euclid(FOG_CELL));
+        let cols = (self.origin.0 + w as i32 - 1).div_euclid(FOG_CELL) - c0 + 1;
+        let rows = (self.origin.1 + h as i32 - 1).div_euclid(FOG_CELL) - r0 + 1;
+        let mut mask = vec![false; (cols * rows).max(0) as usize];
+        for &(cx, cy) in seen {
+            let (i, j) = (cx - c0, cy - r0);
+            if (0..cols).contains(&i) && (0..rows).contains(&j) {
+                mask[(j * cols + i) as usize] = true;
+            }
+        }
+        let shown = |gx: i64, gy: i64| {
+            let (i, j) = (
+                (gx as i32 + self.origin.0).div_euclid(FOG_CELL) - c0,
+                (gy as i32 + self.origin.1).div_euclid(FOG_CELL) - r0,
+            );
+            (0..cols).contains(&i) && (0..rows).contains(&j) && mask[(j * cols + i) as usize]
+        };
         let (cw, ch) = (canvas.w as i32, canvas.h as i32);
         let (mx, my) = (r[0] as f32 + r[2] as f32 / 2.0, r[1] as f32 + r[3] as f32 / 2.0);
         for y in r[1].max(0)..(r[1] + r[3]).min(ch) {
-            let py = ((centre.1 + (y as f32 + 0.5 - my) / k) / lk).floor() as i64;
+            let gy = (centre.1 + (y as f32 + 0.5 - my) / k).floor() as i64;
+            let py = (gy as f32 / lk).floor() as i64;
             let row = (y * cw) as usize;
             for x in r[0].max(0)..(r[0] + r[2]).min(cw) {
-                let px = ((centre.0 + (x as f32 + 0.5 - mx) / k) / lk).floor() as i64;
+                let gx = (centre.0 + (x as f32 + 0.5 - mx) / k).floor() as i64;
+                let px = (gx as f32 / lk).floor() as i64;
                 let d = (row + x as usize) * 4;
                 let c = if px >= 0 && py >= 0 && (px as u32) < l.w && (py as u32) < l.h {
-                    let s = ((py as u32 * l.w + px as u32) * 4) as usize;
-                    [l.px[s], l.px[s + 1], l.px[s + 2], 255]
+                    if shown(gx, gy) {
+                        let s = ((py as u32 * l.w + px as u32) * 4) as usize;
+                        [l.px[s], l.px[s + 1], l.px[s + 2], 255]
+                    } else {
+                        FOG
+                    }
                 } else {
                     SEA
                 };
@@ -96,6 +122,13 @@ impl Picture {
         }
     }
 }
+
+/// What's been seen of an area: squares of [`FOG_CELL`] game pixels on its screen.
+pub type Seen = std::collections::HashSet<(i32, i32)>;
+/// The squares the map remembers being seen in (game pixels on the map's screen).
+pub const FOG_CELL: i32 = 16;
+/// The map where nothing's been seen yet.
+pub const FOG: [u8; 4] = [20, 18, 24, 255];
 
 /// Half the size, each pixel the mean of four.
 fn halve(l: &Level) -> Level {
@@ -136,9 +169,62 @@ pub struct Maps {
     empty: Vec<u16>,
     /// Areas drawn, most recently used last.
     used: Vec<u16>,
+    /// What's been seen of each area (kept with each save: see `fog_path`).
+    pub seen: HashMap<u16, Seen>,
 }
 
 impl Maps {
+    /// What shows of area `map` now (`r`: [x, y, w, h] on its screen, game pixels) has been seen.
+    pub fn reveal(&mut self, map: u16, r: [f32; 4]) {
+        let set = self.seen.entry(map).or_default();
+        let cell = |v: f32| (v.floor() as i32).div_euclid(FOG_CELL);
+        for cy in cell(r[1])..=cell(r[1] + r[3]) {
+            for cx in cell(r[0])..=cell(r[0] + r[2]) {
+                set.insert((cx, cy));
+            }
+        }
+    }
+
+    /// What's been seen, as bytes: for each area, its number, how many squares, and each square
+    /// (x, y), all little-endian (u16, u32, then i32 pairs).
+    pub fn fog_bytes(&self) -> Vec<u8> {
+        let mut out = vec![];
+        let mut maps: Vec<_> = self.seen.iter().filter(|(_, s)| !s.is_empty()).collect();
+        maps.sort_by_key(|(m, _)| **m);
+        for (map, set) in maps {
+            out.extend(map.to_le_bytes());
+            out.extend((set.len() as u32).to_le_bytes());
+            let mut cells: Vec<_> = set.iter().collect();
+            cells.sort();
+            for &(x, y) in cells {
+                out.extend(x.to_le_bytes());
+                out.extend(y.to_le_bytes());
+            }
+        }
+        out
+    }
+
+    /// What's been seen, from [`Maps::fog_bytes`] (anything unreadable: nothing seen).
+    pub fn set_fog(&mut self, d: &[u8]) {
+        self.seen.clear();
+        let mut p = 0;
+        let mut take = |n: usize| -> Option<&[u8]> {
+            let s = d.get(p..p + n)?;
+            p += n;
+            Some(s)
+        };
+        while let Some(m) = take(2) {
+            let map = u16::from_le_bytes([m[0], m[1]]);
+            let Some(n) = take(4).map(|b| u32::from_le_bytes(b.try_into().unwrap())) else { break };
+            let set = self.seen.entry(map).or_default();
+            for _ in 0..n {
+                let Some(c) = take(8) else { return };
+                let x = i32::from_le_bytes(c[..4].try_into().unwrap());
+                let y = i32::from_le_bytes(c[4..].try_into().unwrap());
+                set.insert((x, y));
+            }
+        }
+    }
     /// Area `map`'s picture, drawn if it isn't yet (None: nothing there). `keep` is the area not
     /// to let go of (the Avatar's).
     pub fn picture(&mut self, gd: &GameData, map: u16, keep: u16) -> Option<&Picture> {
@@ -222,6 +308,50 @@ fn area_name(map: u16) -> String {
 }
 
 impl crate::App {
+    /// What's on the screen now has been seen (each frame of play).
+    pub(super) fn reveal_map(&mut self) {
+        if self.game.avatar.is_none() {
+            return; // (looking about other maps, or a film: not the Avatar seeing it)
+        }
+        let ((x, y), (w, h)) = self.world_view();
+        self.maps.reveal(self.game.world.map(), [x, y, w, h]);
+    }
+
+    /// Where what's been seen is kept with saved game `slot` (SAVEGAME/U8SAVE.nnn.fog), or with
+    /// the game being played (GAMEDAT/OPENU8.FOG, for the next start), `None`.
+    fn fog_path(&self, slot: Option<u32>) -> Option<std::path::PathBuf> {
+        match slot {
+            Some(n) => Some(u8data::find_file(&self.root, "SAVEGAME").ok()?.join(format!("U8SAVE.{n:03}.fog"))),
+            None => Some(u8data::find_file(&self.root, "GAMEDAT").ok()?.join("OPENU8.FOG")),
+        }
+    }
+
+    /// The game was saved in `slot`: what's been seen goes with it (and with the game played).
+    pub(super) fn keep_fog(&self, slot: u32) {
+        let bytes = self.maps.fog_bytes();
+        for p in [self.fog_path(Some(slot)), self.fog_path(None)].into_iter().flatten() {
+            if let Err(e) = std::fs::write(&p, &bytes) {
+                eprintln!("couldn't keep the map's fog in {}: {e}", p.display());
+            }
+        }
+    }
+
+    /// A game was loaded from `slot` (None: the one played last, at the start): what had been
+    /// seen in it (nothing, for a new game or a save made before).
+    pub(super) fn load_fog(&mut self, slot: Option<u32>) {
+        let d = match slot {
+            Some(0) => None,
+            s => self.fog_path(s).and_then(|p| std::fs::read(p).ok()),
+        };
+        self.maps.set_fog(&d.unwrap_or_default());
+        if slot.is_some() {
+            let bytes = self.maps.fog_bytes();
+            if let Some(p) = self.fog_path(None) {
+                _ = std::fs::write(p, bytes); // (the game played now)
+            }
+        }
+    }
+
     /// Where the Avatar is on his area's screen (game pixels).
     fn avatar_spot(&self) -> Option<(i32, i32)> {
         self.game.world.get(crate::AVATAR).map(|a| u8render::project(a.x, a.y, a.z))
@@ -286,7 +416,16 @@ impl crate::App {
             | K::KeyS
             | K::PageDown => {
                 let back = matches!(k, K::ArrowLeft | K::ArrowUp | K::KeyA | K::KeyW | K::PageUp);
-                if let Some(m) = next_area(self.game.maps(), now, if back { -1 } else { 1 }) {
+                // (Only areas been to: the rest are unknown.)
+                let here = self.game.world.map();
+                let known: Vec<u16> = self
+                    .game
+                    .maps()
+                    .iter()
+                    .copied()
+                    .filter(|&m| m == here || self.maps.seen.get(&m).is_some_and(|s| !s.is_empty()))
+                    .collect();
+                if let Some(m) = next_area(&known, now, if back { -1 } else { 1 }) {
                     self.show_area(m);
                 }
             }
@@ -352,9 +491,13 @@ impl crate::App {
         let r = big_rect((vw, vh));
         u8render::text::block(canvas, ui_ss, [r[0] - 1, r[1] - 1, r[2] + 2, r[3] + 2], EDGE);
         let (centre, zoom) = (self.maps.centre, self.maps.zoom);
-        let Some(p) = self.maps.picture(&self.game.data, map, here) else { return };
+        let seen = self.maps.seen.remove(&map).unwrap_or_default(); // (put back below)
+        let Some(p) = self.maps.picture(&self.game.data, map, here) else {
+            self.maps.seen.insert(map, seen);
+            return;
+        };
         let rc = [r[0] * s, r[1] * s, r[2] * s, r[3] * s];
-        p.show(canvas, rc, centre, zoom * s as f32);
+        p.show(canvas, rc, centre, zoom * s as f32, &seen);
         if let Some(a) = spot.filter(|_| map == here) {
             let (ax, ay) = p.spot(a);
             let x = rc[0] + rc[2] / 2 + ((ax - centre.0) * zoom * s as f32).round() as i32;
@@ -362,6 +505,9 @@ impl crate::App {
             if (rc[0]..rc[0] + rc[2]).contains(&x) && (rc[1]..rc[1] + rc[3]).contains(&y) {
                 mark(canvas, (x, y), s);
             }
+        }
+        if !seen.is_empty() {
+            self.maps.seen.insert(map, seen);
         }
         let Some(ui) = &self.ui else { return };
         let pal = &self.game.data.palette;
@@ -379,10 +525,15 @@ impl crate::App {
         let (here, s) = (self.game.world.map(), ui_ss as i32);
         let Some(spot) = self.avatar_spot() else { return };
         let r = small_rect(view);
-        let Some(p) = self.maps.picture(&self.game.data, here, here) else { return };
+        let seen = self.maps.seen.remove(&here).unwrap_or_default(); // (put back below)
+        let Some(p) = self.maps.picture(&self.game.data, here, here) else {
+            self.maps.seen.insert(here, seen);
+            return;
+        };
         u8render::text::block(canvas, ui_ss, [r[0] - 1, r[1] - 1, r[2] + 2, r[3] + 2], EDGE);
         let rc = [r[0] * s, r[1] * s, r[2] * s, r[3] * s];
-        p.show(canvas, rc, p.spot(spot), SMALL_ZOOM * s as f32);
+        p.show(canvas, rc, p.spot(spot), SMALL_ZOOM * s as f32, &seen);
+        self.maps.seen.insert(here, seen);
         mark(canvas, (rc[0] + rc[2] / 2, rc[1] + rc[3] / 2), s.max(1));
         let Some(ui) = &self.ui else { return };
         let name = crate::draw::small_text(ui, crate::presence::place(here), &self.game.data.palette);
@@ -413,8 +564,38 @@ mod tests {
         let mut canvas = Canvas::new(&mut px, vw, vh);
         let all = Maps::least_zoom(p.size(), (vw as i32, vh as i32));
         assert!(all * w as f32 <= vw as f32 && all * h as f32 <= vh as f32, "all of it fits");
-        p.show(&mut canvas, [0, 0, vw as i32, vh as i32], (w as f32 / 2.0, h as f32 / 2.0), all);
+        // Nothing seen yet: fog over it all. Then the left half seen.
+        let mid = |px: &[u8]| {
+            let i = ((vh / 2 * vw + vw / 2 - 2) * 4) as usize;
+            [px[i], px[i + 1], px[i + 2], px[i + 3]]
+        };
+        p.show(&mut canvas, [0, 0, vw as i32, vh as i32], (w as f32 / 2.0, h as f32 / 2.0), all, &Seen::default());
+        assert_eq!(mid(canvas.px), FOG, "nothing seen: fog");
+        let mut m = Maps::default();
+        m.reveal(40, [p.origin.0 as f32, p.origin.1 as f32, w as f32 / 2.0, h as f32]);
+        let seen = m.seen.get(&40).unwrap().clone();
+        p.show(&mut canvas, [0, 0, vw as i32, vh as i32], (w as f32 / 2.0, h as f32 / 2.0), all, &seen);
         assert_eq!(&canvas.px[0..4], &SEA, "the corner's off the map");
+        if let Ok(out) = std::env::var("U8_SHOTS") {
+            let mut ppm = format!("P6 {vw} {vh} 255\n").into_bytes();
+            px.chunks(4).for_each(|p| ppm.extend(&p[..3]));
+            std::fs::write(format!("{out}/map_half_seen.ppm"), ppm).unwrap();
+        }
+        let mut canvas = Canvas::new(&mut px, vw, vh);
+        let right = |px: &[u8]| {
+            let i = ((vh / 2 * vw + vw / 2 + (all * w as f32 / 4.0) as u32) * 4) as usize;
+            [px[i], px[i + 1], px[i + 2], px[i + 3]]
+        };
+        p.show(&mut canvas, [0, 0, vw as i32, vh as i32], (w as f32 / 2.0, h as f32 / 2.0), all, &seen);
+        assert_eq!(right(canvas.px), FOG, "the right half unseen");
+        // What's seen keeps (with the save) as bytes and comes back the same.
+        let mut back = Maps::default();
+        back.set_fog(&m.fog_bytes());
+        assert_eq!(back.seen, m.seen);
+        let all_seen: Seen = (p.origin.0 / FOG_CELL - 1..(p.origin.0 + w as i32) / FOG_CELL + 1)
+            .flat_map(|x| (p.origin.1 / FOG_CELL - 1..(p.origin.1 + h as i32) / FOG_CELL + 1).map(move |y| (x, y)))
+            .collect();
+        p.show(&mut canvas, [0, 0, vw as i32, vh as i32], (w as f32 / 2.0, h as f32 / 2.0), all, &all_seen);
         if let Ok(out) = std::env::var("U8_SHOTS") {
             let mut ppm = format!("P6 {vw} {vh} 255\n").into_bytes();
             px.chunks(4).for_each(|p| ppm.extend(&p[..3]));
@@ -471,8 +652,13 @@ mod tests {
         app.map_wheel(2.0);
         assert!(app.maps.zoom > z, "the wheel zooms in");
         app.map_key(K::ArrowRight);
+        assert_eq!(app.maps.big, Some(here), "no other area been to: nowhere else to go");
+        // Been to another: the arrows go there.
+        let been = *app.game.maps().iter().find(|&&m| m != here).unwrap();
+        app.maps.reveal(been, [0.0, 0.0, 640.0, 400.0]);
+        app.map_key(K::ArrowRight);
         let other = app.maps.big.unwrap();
-        assert_ne!(other, here, "another area");
+        assert_eq!(other, been, "another area");
         app.draw_big_map(&mut Canvas::new(&mut px, view.0, view.1), 1, view);
         ppm(&px, view, "map_big_other");
         app.map_key(K::Home);

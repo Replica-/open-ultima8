@@ -36,7 +36,10 @@ impl App {
         let slot = if self.autosaves.area_due { AREA_SLOT } else { TIMED_SLOT };
         let desc = format!("Autosave: {}", presence::place(self.game.world.map()));
         match self.game.save(&self.root, slot, &desc) {
-            Ok(_) => self.notice("Autosaved."),
+            Ok(_) => {
+                self.keep_fog(slot);
+                self.notice("Autosaved.");
+            }
             Err(e) => eprintln!("autosave: {e}"),
         }
         if slot == AREA_SLOT {

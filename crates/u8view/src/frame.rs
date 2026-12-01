@@ -119,6 +119,7 @@ impl App {
         for e in self.game.take_events() {
             self.event(e);
         }
+        self.reveal_map();
         self.autosave(dt);
         // Windows of things gone, or left behind, close.
         for item in self.windows.items() {

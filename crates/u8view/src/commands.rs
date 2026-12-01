@@ -17,6 +17,7 @@ impl App {
         }
         match self.game.save(&self.root, slot, desc) {
             Ok(_) => {
+                self.keep_fog(slot);
                 self.notice("Game saved.");
                 true
             }
@@ -33,6 +34,7 @@ impl App {
         match Game::open(&self.root, Some(slot), None) {
             Ok(g) => {
                 self.game = g;
+                self.load_fog(Some(slot));
                 self.death = Death::Alive;
                 if let Some(m) = &mut self.menu {
                     m.stay = false;
