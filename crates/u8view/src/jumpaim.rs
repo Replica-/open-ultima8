@@ -10,6 +10,9 @@ const GOOD: [u8; 4] = [80, 220, 96, 255];
 const BAD: [u8; 4] = [232, 56, 44, 255];
 const UP: [u8; 4] = [240, 208, 64, 255];
 
+/// A landing mark: where (world units), its colour, and whether it's a "no".
+pub(super) type Mark = ((i32, i32, i32), [u8; 4], bool);
+
 impl App {
     /// Space pressed: standing still, the jump waits for it to be let go (where it would land
     /// shown meanwhile); on the move, at once (a running leap).
@@ -65,7 +68,7 @@ impl App {
     }
 
     /// Where to mark the landing on the map (world units), its colour, and whether it's a "no".
-    pub(super) fn landing_mark(&self) -> Option<((i32, i32, i32), [u8; 4], bool)> {
+    pub(super) fn landing_mark(&self) -> Option<Mark> {
         let (l, dir) = self.landing?;
         let a = self.game.world.get(AVATAR)?;
         Some(match l {
