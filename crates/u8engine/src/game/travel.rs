@@ -23,6 +23,26 @@ impl Game {
         &self.maps
     }
 
+    /// Where `id` (a person, or a thing on a map) is now: its map and place. On this map, else
+    /// on one visited (as left; out on it rather than in its void), else as the save has it for
+    /// a map not built yet. None if it's nowhere (gone, or carried with no map of its own).
+    pub fn whereabouts(&self, id: ObjId) -> Option<(u16, (i32, i32, i32))> {
+        let here = self.map();
+        let place = |w: &World| {
+            let it = w.get(w.root(id))?;
+            (!w.is_void(id)).then_some((it.x, it.y, it.z))
+        };
+        if let Some(p) = place(&self.world) {
+            return Some((here, p));
+        }
+        if let Some((m, p)) = self.visited.iter().find_map(|(&m, w)| place(w).map(|p| (m, p))) {
+            return Some((m, p));
+        }
+        let built = |m: usize| m == here as usize || self.visited.contains_key(&(m as u16));
+        let (m, it) = self.data.actor(id).filter(|(m, _)| !built(*m))?;
+        Some((m as u16, (it.x, it.y, it.z)))
+    }
+
     pub fn map(&self) -> u16 {
         self.world.map()
     }

@@ -39,6 +39,7 @@ mod jumpaim;
 mod mapview;
 mod menu;
 mod mouse;
+mod objectives;
 mod pad;
 mod pagefont;
 mod panel;
@@ -220,6 +221,9 @@ struct App {
     maps: mapview::Maps,
     /// Autosaves due (diary Entries 2 and 3).
     autosaves: autosave::AutoSaves,
+    /// What to do next (ours), and when it was last looked at.
+    objectives: objectives::Objectives,
+    objective_at: Option<Instant>,
     last_win_click: Option<(ObjId, Instant)>,
     /// The item under the mouse when the left button went down, and the item being carried by
     /// the mouse once that press became a drag.
@@ -366,6 +370,8 @@ impl App {
             full_hp: Default::default(),
             maps: Default::default(),
             autosaves: Default::default(),
+            objectives: Default::default(),
+            objective_at: None,
             last_win_click: None,
             press_item: None,
             item_drag: None,

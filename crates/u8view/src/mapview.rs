@@ -655,6 +655,7 @@ impl crate::App {
         u8render::text::block(canvas, ui_ss, [r[0] - 1, r[1] - 1, r[2] + 2, r[3] + 2], EDGE);
         let (centre, zoom) = (self.maps.centre, self.maps.zoom);
         let people = if map == here { self.people() } else { vec![] };
+        let goal = self.objectives.now.clone();
         let seen = self.maps.seen.remove(&map).unwrap_or_default(); // (put back below)
         let Some(p) = self.maps.picture(&self.game.data, map, here) else {
             self.maps.seen.insert(map, seen);
@@ -663,6 +664,15 @@ impl crate::App {
         let rc = [r[0] * s, r[1] * s, r[2] * s, r[3] * s];
         p.show(canvas, rc, centre, zoom * s as f32, &seen);
         draw_people(canvas, &people, p, &seen, rc, centre, zoom * s as f32, s);
+        // What to do next, if it's here: a gold star (seen or not: it's where to go).
+        if let Some(at) = goal.as_ref().filter(|g| g.area == Some(map)).and_then(|g| g.at) {
+            let (gx, gy) = p.spot(u8render::project(at.0, at.1, 0));
+            let x = rc[0] + rc[2] / 2 + ((gx - centre.0) * zoom * s as f32).round() as i32;
+            let y = rc[1] + rc[3] / 2 + ((gy - centre.1) * zoom * s as f32).round() as i32;
+            if (rc[0]..rc[0] + rc[2]).contains(&x) && (rc[1]..rc[1] + rc[3]).contains(&y) {
+                crate::objectives::star(canvas, (x, y), s);
+            }
+        }
         if let Some(a) = spot.filter(|_| map == here) {
             let (ax, ay) = p.spot(a);
             let x = rc[0] + rc[2] / 2 + ((ax - centre.0) * zoom * s as f32).round() as i32;
@@ -682,6 +692,17 @@ impl crate::App {
         let help = crate::draw::small_text(ui, help, pal);
         let x = (vw as i32 - BIG_EDGE - help.w as i32).max(BIG_EDGE + name.w as i32 + 12);
         u8render::text::draw_plain(canvas, ui_ss, &help, x, (BIG_TOP - help.h as i32) / 2);
+        // What to do next, along the bottom (and where, if it's another area).
+        if let Some(g) = goal {
+            let mut line = format!("Next: {}", crate::objectives::STEPS[g.step].text);
+            if let Some(m) = g.area.filter(|&m| m != map) {
+                line.push_str(&format!(" ({})", crate::presence::place(m)));
+            }
+            let img = crate::draw::small_text(ui, &line, pal);
+            let (x, y) = ((vw as i32 - img.w as i32) / 2, vh as i32 - BIG_EDGE - img.h as i32 - 4);
+            u8render::text::shade(canvas, ui_ss, [x - 4, y - 2, img.w as i32 + 8, img.h as i32 + 4]);
+            u8render::text::draw_plain(canvas, ui_ss, &img, x, y);
+        }
     }
 
     /// The small map in the top-right corner: the Avatar's area round him, his mark in the
@@ -691,6 +712,7 @@ impl crate::App {
         let Some(spot) = self.avatar_spot() else { return };
         let r = small_rect(view);
         let people = self.people();
+        let goal = self.objective_here();
         let seen = self.maps.seen.remove(&here).unwrap_or_default(); // (put back below)
         let Some(p) = self.maps.picture(&self.game.data, here, here) else {
             self.maps.seen.insert(here, seen);
@@ -700,6 +722,14 @@ impl crate::App {
         let rc = [r[0] * s, r[1] * s, r[2] * s, r[3] * s];
         p.show(canvas, rc, p.spot(spot), SMALL_ZOOM * s as f32, &seen);
         draw_people(canvas, &people, p, &seen, rc, p.spot(spot), SMALL_ZOOM * s as f32, s.max(1));
+        // What to do next: a star where it is, kept to the map's edge if it's further.
+        if let Some(at) = goal {
+            let (c, k) = (p.spot(spot), SMALL_ZOOM * s as f32);
+            let (gx, gy) = p.spot(u8render::project(at.0, at.1, 0));
+            let x = (rc[0] + rc[2] / 2 + ((gx - c.0) * k).round() as i32).clamp(rc[0] + 4 * s, rc[0] + rc[2] - 4 * s);
+            let y = (rc[1] + rc[3] / 2 + ((gy - c.1) * k).round() as i32).clamp(rc[1] + 4 * s, rc[1] + rc[3] - 4 * s);
+            crate::objectives::star(canvas, (x, y), s.max(1));
+        }
         self.maps.seen.insert(here, seen);
         mark(canvas, (rc[0] + rc[2] / 2, rc[1] + rc[3] / 2), s.max(1));
         let Some(ui) = &self.ui else { return };
@@ -822,6 +852,7 @@ mod tests {
         app.maps.reveal(here, [ax as f32 - 500.0, ay as f32 - 300.0, 1000.0, 600.0]);
         let people = app.people();
         assert!(!people.is_empty(), "people about at the docks");
+        app.update_objective(); // (what to do next: on the map too)
         app.command(crate::Command::Map);
         assert_eq!(app.maps.big, Some(here), "the Avatar's area");
         assert!(app.menu_open(), "the game waits");
@@ -833,7 +864,13 @@ mod tests {
         let (mx, my) = (r[0] + r[2] / 2, r[1] + r[3] / 2);
         let at = ((my as u32 * view.0 + mx as u32) * 4) as usize;
         assert_eq!(&px[at..at + 3], &[220, 30, 30], "his mark");
-        assert!(px.chunks(4).any(|p| p[..3] == [236, 206, 64] || p[..3] == [214, 40, 40]), "people as dots");
+        // People as dots (Devon, beside him, under the gold star: he's what to do next).
+        let gold = crate::objectives::GOLD;
+        assert!(
+            px.chunks(4).any(|p| p[..3] == [236, 206, 64] || p[..3] == [214, 40, 40])
+                || px.chunks(4).any(|p| p == gold)
+        );
+        assert!(px.chunks(4).any(|p| p == gold), "what to do next: a star");
         ppm(&px, view, "map_big_ingame");
         let z = app.maps.zoom;
         app.map_wheel(2.0);

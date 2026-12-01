@@ -122,6 +122,11 @@ impl App {
         }
         self.reveal_map();
         self.autosave(dt);
+        // What to do next: four times a second (people move about).
+        if self.objective_at.is_none_or(|t| now - t >= Duration::from_millis(250)) {
+            self.objective_at = Some(now);
+            self.update_objective();
+        }
         // Windows of things gone, or left behind, close.
         for item in self.windows.items() {
             if !self.game.near_avatar(item, WINDOW_RANGE.0, WINDOW_RANGE.1) {
