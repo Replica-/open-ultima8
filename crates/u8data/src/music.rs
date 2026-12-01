@@ -80,7 +80,11 @@ fn vlq(d: &[u8], p: &mut usize) -> Option<u32> {
 /// (we synthesise the note-off). Sysex and meta events are skipped (end-of-track stops).
 pub fn parse_xmidi(d: &[u8], n: usize) -> Option<Vec<Event>> {
     let ev = evnt_chunk(d, n)?;
-    let (mut out, mut p, mut tick) = (Vec::new(), 0usize, 0u32);
+    // Each with where it sorts among those at its tick: the end of a note begun earlier first (a
+    // note struck again at once isn't cut), then the rest as they came, then the end of a note
+    // that lasts no time at all, after its own start (else it never stopped: 17 such in the
+    // docks' song, 88 in the earth's).
+    let (mut out, mut p, mut tick) = (Vec::<(Event, u8)>::new(), 0usize, 0u32);
     while p < ev.len() {
         let b = ev[p];
         if b < 0x80 {
@@ -95,15 +99,18 @@ pub fn parse_xmidi(d: &[u8], n: usize) -> Option<Vec<Event>> {
                 let (note, vel) = (*ev.get(p)?, *ev.get(p + 1)?);
                 p += 2;
                 let dur = vlq(ev, &mut p)?;
-                out.push(Event { tick, status: b, d1: note, d2: vel });
-                out.push(Event { tick: tick + dur, status: 0x80 | ch, d1: note, d2: 0 });
+                out.push((Event { tick, status: b, d1: note, d2: vel }, 1));
+                out.push((
+                    Event { tick: tick + dur, status: 0x80 | ch, d1: note, d2: 0 },
+                    if dur == 0 { 2 } else { 0 },
+                ));
             }
             0x80 | 0xA0 | 0xB0 | 0xE0 => {
-                out.push(Event { tick, status: b, d1: *ev.get(p)?, d2: *ev.get(p + 1)? });
+                out.push((Event { tick, status: b, d1: *ev.get(p)?, d2: *ev.get(p + 1)? }, 1));
                 p += 2;
             }
             0xC0 | 0xD0 => {
-                out.push(Event { tick, status: b, d1: *ev.get(p)?, d2: 0 });
+                out.push((Event { tick, status: b, d1: *ev.get(p)?, d2: 0 }, 1));
                 p += 1;
             }
             _ => match b {
@@ -124,10 +131,36 @@ pub fn parse_xmidi(d: &[u8], n: usize) -> Option<Vec<Event>> {
             },
         }
     }
-    // Stable sort keeps note-offs after note-ons at the same tick only if they came later; put
-    // offs first at equal ticks so a re-struck note isn't cut immediately.
-    out.sort_by_key(|e| (e.tick, (e.status & 0xF0 != 0x80) as u8));
-    Some(out)
+    out.sort_by_key(|&(e, order)| (e.tick, order)); // (stable: the rest as they came)
+    Some(out.into_iter().map(|(e, _)| e).collect())
+}
+
+/// XMIDI's own controllers (the AIL driver acts on them; they're never sent to a synth):
+/// 110–113 channel and voice locks, 114 patch bank select, 115 indirect, 116 FOR (a loop's
+/// start, how many times: 0 for ever), 117 NEXT (its end: 64 and up goes back), 118 clear the
+/// beat count, 119 callback, 120 sequence branch index (the game's songs mark where another can
+/// take over there; to a synth, 120 is "all sound off").
+pub fn ail_controller(e: &Event) -> bool {
+    e.status & 0xF0 == 0xB0 && (110..=120).contains(&e.d1)
+}
+const FOR: u8 = 116;
+const NEXT: u8 = 117;
+
+/// A song's loop (XMIDI's FOR and NEXT, as AIL plays them): the events from `from` to `to`
+/// (indexes) again, `times` times (0: for ever).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Loop {
+    pub from: usize,
+    pub to: usize,
+    pub times: u8,
+}
+
+/// The first FOR … NEXT in `events`.
+pub fn find_loop(events: &[Event]) -> Option<Loop> {
+    let is = |e: &Event, c| e.status & 0xF0 == 0xB0 && e.d1 == c;
+    let from = events.iter().position(|e| is(e, FOR))?;
+    let to = from + events[from..].iter().position(|e| is(e, NEXT) && e.d2 >= 64)?;
+    Some(Loop { from, to, times: events[from].d2 })
 }
 
 /// What makes the sound: a General MIDI SoundFont, or the emulated Sound Blaster FM chip with the
@@ -208,6 +241,11 @@ pub struct Sequencer {
     tick: f64,
     rate: u32,
     pub looping: bool,
+    /// The song's loop (FOR … NEXT) and how many times it's gone back; the ends of notes still
+    /// sounding when it went back, due on the time it went back to.
+    lp: Option<Loop>,
+    rounds: u8,
+    pending: Vec<Event>,
 }
 
 #[cfg(feature = "synth")]
@@ -236,7 +274,7 @@ impl Sequencer {
     }
 
     fn with(synth: Engine, rate: u32) -> Self {
-        Self { synth, events: vec![], pos: 0, tick: 0.0, rate, looping: true }
+        Self { synth, events: vec![], pos: 0, tick: 0.0, rate, looping: true, lp: None, rounds: 0, pending: vec![] }
     }
 
     /// Is it the FM chip?
@@ -256,9 +294,12 @@ impl Sequencer {
             Engine::Fm(s) => s.reset(),
             Engine::Out(p) => p.reset(),
         }
+        self.lp = find_loop(&events);
         self.events = events;
         self.pos = 0;
         self.tick = 0.0;
+        self.rounds = 0;
+        self.pending.clear();
     }
 
     pub fn set_volume(&mut self, v: f32) {
@@ -278,11 +319,34 @@ impl Sequencer {
 
     fn send(&mut self, e: Event) {
         let (cmd, ch) = (e.status & 0xF0, e.status & 0x0F);
+        // (AIL's own controllers stay with it; the FM chip takes the bank select, as AIL's
+        // AdLib driver does.)
+        if ail_controller(&e) && !(self.is_fm() && e.d1 == 114) {
+            return;
+        }
         match &mut self.synth {
             Engine::SoundFont(s) => s.process_midi_message(ch as i32, cmd as i32, e.d1 as i32, e.d2 as i32),
             Engine::Fm(s) => s.midi(ch as usize, cmd, e.d1, e.d2),
             Engine::Out(p) => p.midi(e.status, e.d1, e.d2),
         }
+    }
+
+    /// At the loop's NEXT, back to its FOR (if it goes round again: for ever, or till it's gone
+    /// round as many times as it says; a song played once doesn't go round for ever). Notes
+    /// still sounding there end when they would have: their ends are kept, on the new time.
+    fn go_back(&mut self) -> bool {
+        let Some(lp) = self.lp.filter(|l| l.to == self.pos) else { return false };
+        let again = if lp.times == 0 { self.looping } else { self.rounds + 1 < lp.times };
+        if !again {
+            return false;
+        }
+        let (end, start) = (self.events[lp.to].tick, self.events[lp.from].tick);
+        let ends = self.events[lp.to + 1..].iter().filter(|e| e.status & 0xF0 == 0x80);
+        self.pending.extend(ends.map(|e| Event { tick: e.tick - end + start, ..*e }));
+        self.rounds = self.rounds.saturating_add(1);
+        self.tick = start as f64 + (self.tick - end as f64);
+        self.pos = lp.from + 1; // (past the FOR itself)
+        true
     }
 
     fn note_off_all(&mut self) {
@@ -303,12 +367,20 @@ impl Sequencer {
         let ticks_per_sample = TICKS_PER_SEC as f64 / self.rate as f64;
         let mut i = 0;
         while i < left.len() {
+            let now = self.tick;
+            let due: Vec<Event> = self.pending.iter().copied().filter(|e| e.tick as f64 <= now).collect();
+            self.pending.retain(|e| e.tick as f64 > now);
+            due.into_iter().for_each(|e| self.send(e));
             while self.pos < self.events.len() && self.events[self.pos].tick as f64 <= self.tick {
+                if self.go_back() {
+                    continue;
+                }
                 self.send(self.events[self.pos]);
                 self.pos += 1;
             }
             if self.looping && !self.events.is_empty() && self.finished() {
                 self.note_off_all();
+                self.pending.clear();
                 self.pos = 0;
                 self.tick = 0.0;
             }
@@ -376,6 +448,121 @@ mod port_tests {
         sent.lock().unwrap().clear();
         drop(seq);
         assert_eq!(sent.lock().unwrap().iter().filter(|m| m[1] == 120).count(), 16, "let go of: quiet");
+    }
+
+    /// An XMIDI note-on: delay, status, note, velocity, duration.
+    fn xmidi(body: &[u8]) -> Vec<u8> {
+        let mut d = b"FORM\0\0\0\0XMIDEVNT".to_vec();
+        d.extend((body.len() as u32 + 3).to_be_bytes());
+        d.extend(body);
+        d.extend([0xFF, 0x2F, 0]);
+        d
+    }
+
+    /// A note that lasts no time ends after it starts, not before (it sounded on for ever); one
+    /// struck again as the last ends isn't cut.
+    #[test]
+    fn a_note_of_no_length_still_ends() {
+        let d = xmidi(&[0x90, 60, 100, 0, 10, 0x90, 62, 100, 10, 10, 0x90, 62, 100, 5]);
+        let ev = parse_xmidi(&d, 0).unwrap();
+        let at = |s, n, t| ev.iter().position(|e| e.status == s && e.d1 == n && e.tick == t).unwrap();
+        assert!(at(0x90, 60, 0) < at(0x80, 60, 0), "{ev:?}");
+        assert!(at(0x80, 62, 20) < at(0x90, 62, 20), "the first 62 ends, then the second starts");
+    }
+
+    /// Every song, played through twice and round its loop: every note that starts ends (none
+    /// held on), nothing of AIL's own reaches the synth.
+    #[test]
+    #[ignore] // needs U8 data
+    fn no_note_is_left_sounding_in_any_song() {
+        let Ok(dir) = std::env::var("U8_DATA") else { return };
+        let root = std::path::Path::new(&dir);
+        let f = crate::flex::Flex::parse(std::fs::read(crate::find_file(root, "SOUND/MUSIC.FLX").unwrap()).unwrap())
+            .unwrap();
+        for song in songs(&f) {
+            let ev = parse_xmidi(f.get(song.index).unwrap(), 0).unwrap();
+            let len = ev.last().map_or(0, |e| e.tick) as usize;
+            // (The longest note the song writes: none sounds longer.)
+            let mut starts = std::collections::HashMap::<(u8, u8), u32>::new();
+            let mut written = 0u32;
+            for e in &ev {
+                let key = (e.status & 15, e.d1);
+                match e.status & 0xF0 {
+                    0x90 => _ = starts.insert(key, e.tick),
+                    0x80 => written = written.max(starts.remove(&key).map_or(0, |s| e.tick - s)),
+                    _ => {}
+                }
+            }
+            let sent = Arc::new(Mutex::new(Vec::<(usize, [u8; 3])>::new()));
+            let (log, clock) = (sent.clone(), Arc::new(Mutex::new(0usize)));
+            let now = clock.clone();
+            let mut seq =
+                Sequencer::port(Box::new(move |m| log.lock().unwrap().push((*now.lock().unwrap(), m))), 120 * 64);
+            seq.play(ev);
+            let (mut l, mut r) = (vec![0.0f32; 64], vec![0.0f32; 64]);
+            for t in 0..len * 2 + 200 {
+                *clock.lock().unwrap() = t;
+                seq.render(&mut l, &mut r);
+            }
+            let sent = sent.lock().unwrap();
+            assert!(!sent.iter().any(|(_, m)| m[0] & 0xF0 == 0xB0 && (110..=119).contains(&m[1])), "{}", song.name);
+            // (Notes on and not yet off at the end, the last few ticks' aside.)
+            let mut on = std::collections::HashMap::<(u8, u8), usize>::new();
+            let mut longest = 0;
+            for &(t, m) in sent.iter() {
+                let (cmd, key) = (m[0] & 0xF0, (m[0] & 15, m[1]));
+                if cmd == 0x90 && m[2] > 0 {
+                    on.insert(key, t);
+                } else if cmd == 0x80 || cmd == 0x90 {
+                    if let Some(s) = on.remove(&key) {
+                        longest = longest.max(t - s);
+                    }
+                }
+            }
+            let end = len * 2 + 200;
+            let most = written as usize + 2;
+            let held: Vec<_> = on.iter().filter(|(_, &s)| end - s > most).collect();
+            eprintln!(
+                "{:9} longest note {:.1}s (written {:.1}s)",
+                song.name,
+                longest as f32 / 120.0,
+                written as f32 / 120.0
+            );
+            assert!(longest <= most, "{}: a note sounded on past its length", song.name);
+            assert!(held.is_empty(), "{}: notes left on: {held:?}", song.name);
+        }
+    }
+
+    /// The song's loop (FOR … NEXT) goes round from its FOR, not the song's start (the intro
+    /// plays once), with notes held across it ending on time; AIL's own controllers (the loop's,
+    /// the branch marks: 120 is "all sound off" to a synth) never reach the synth.
+    #[test]
+    fn songs_loop_as_ail_plays_them() {
+        let d = xmidi(&[
+            0x90, 40, 100, 5, // intro note
+            10, 0xB0, 116, 0, // FOR (for ever), tick 10
+            0xB0, 120, 1, // a branch mark
+            0x90, 50, 100, 25, // held across the loop: ends at 35
+            20, 0xB0, 117, 127, // NEXT, tick 30
+        ]);
+        let ev = parse_xmidi(&d, 0).unwrap();
+        assert_eq!(find_loop(&ev).map(|l| (ev[l.from].tick, ev[l.to].tick, l.times)), Some((10, 30, 0)));
+        let sent = Arc::new(Mutex::new(Vec::<[u8; 3]>::new()));
+        let log = sent.clone();
+        // (A tick to each 64 samples, the block it looks for what's due in.)
+        let mut seq = Sequencer::port(Box::new(move |m| log.lock().unwrap().push(m)), 120 * 64);
+        seq.play(ev);
+        sent.lock().unwrap().clear();
+        let (mut l, mut r) = (vec![0.0f32; 64 * 64], vec![0.0f32; 64 * 64]);
+        seq.render(&mut l, &mut r);
+        let got = sent.lock().unwrap().clone();
+        let ons: Vec<u8> = got.iter().filter(|m| m[0] == 0x90).map(|m| m[1]).collect();
+        assert_eq!(ons.iter().filter(|&&n| n == 40).count(), 1, "the intro once: {got:?}");
+        assert!(ons.iter().filter(|&&n| n == 50).count() >= 2, "the loop again: {got:?}");
+        assert!(!got.iter().any(|m| m[0] == 0xB0 && (116..=120).contains(&m[1])), "AIL's controllers kept back");
+        // Every 50 started is ended (the one held across the loop too, 5 ticks after going round).
+        let offs = got.iter().filter(|m| m[0] == 0x80 && m[1] == 50).count();
+        assert!(offs + 1 >= ons.iter().filter(|&&n| n == 50).count(), "{got:?}");
     }
 }
 
