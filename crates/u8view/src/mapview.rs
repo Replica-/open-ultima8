@@ -494,14 +494,15 @@ impl crate::App {
 }
 
 /// What to do next on a map drawn at `r` (canvas pixels) round `centre` (picture pixels) at `k`:
-/// a gold star at `goal` (picture pixels) if it's in view, else a gold arrow at the map's edge
-/// pointing its way from the middle.
-fn goal_mark(canvas: &mut Canvas, r: [i32; 4], centre: (f32, f32), k: f32, goal: (f32, f32), s: i32) {
+/// a star at `goal` (picture pixels) if it's in view, else an arrow at the map's edge pointing
+/// its way from the middle (gold for the main story, silver for a side quest: `colour`).
+#[allow(clippy::too_many_arguments)]
+fn goal_mark(canvas: &mut Canvas, r: [i32; 4], centre: (f32, f32), k: f32, goal: (f32, f32), s: i32, colour: [u8; 4]) {
     let x = r[0] + r[2] / 2 + ((goal.0 - centre.0) * k).round() as i32;
     let y = r[1] + r[3] / 2 + ((goal.1 - centre.1) * k).round() as i32;
     let inset = 8 * s.max(1);
     if (r[0] + inset..r[0] + r[2] - inset).contains(&x) && (r[1] + inset..r[1] + r[3] - inset).contains(&y) {
-        crate::objectives::star(canvas, (x, y), s);
+        crate::objectives::star(canvas, (x, y), s, colour);
         return;
     }
     let (mx, my) = ((r[0] + r[2] / 2) as f32, (r[1] + r[3] / 2) as f32);
@@ -511,7 +512,7 @@ fn goal_mark(canvas: &mut Canvas, r: [i32; 4], centre: (f32, f32), k: f32, goal:
     let edge = 9.0 * s.max(1) as f32;
     let (hw, hh) = (r[2] as f32 / 2.0 - edge, r[3] as f32 / 2.0 - edge);
     let t = (hw / ux.abs().max(1e-3)).min(hh / uy.abs().max(1e-3));
-    crate::objectives::arrow(canvas, (mx + ux * t, my + uy * t), (ux, uy), s);
+    crate::objectives::arrow(canvas, (mx + ux * t, my + uy * t), (ux, uy), s, colour);
 }
 
 /// `people` on the chart drawn at `r` (canvas pixels) round `centre` (picture pixels) at `k`, as
@@ -676,7 +677,7 @@ impl crate::App {
         u8render::text::block(canvas, ui_ss, [r[0] - 1, r[1] - 1, r[2] + 2, r[3] + 2], EDGE);
         let (centre, zoom) = (self.maps.centre, self.maps.zoom);
         let people = if map == here { self.people() } else { vec![] };
-        let goal = self.objectives.now.clone();
+        let goals: Vec<_> = self.objectives.all().cloned().collect();
         let seen = self.maps.seen.remove(&map).unwrap_or_default(); // (put back below)
         let Some(p) = self.maps.picture(&self.game.data, map, here) else {
             self.maps.seen.insert(map, seen);
@@ -685,10 +686,13 @@ impl crate::App {
         let rc = [r[0] * s, r[1] * s, r[2] * s, r[3] * s];
         p.show(canvas, rc, centre, zoom * s as f32, &seen);
         draw_people(canvas, &people, p, &seen, rc, centre, zoom * s as f32, s);
-        // What to do next, if it's here: a gold star (seen or not: it's where to go), or out of
-        // view an arrow at the map's edge its way.
-        if let Some(at) = goal.as_ref().and_then(|g| g.mark_on(map, here)) {
-            goal_mark(canvas, rc, centre, zoom * s as f32, p.spot(u8render::project(at.0, at.1, 0)), s);
+        // What to do next, if it's here: a star (seen or not: it's where to go), or out of view
+        // an arrow at the map's edge its way. The main story's last, over the side quests'.
+        for g in goals.iter().rev() {
+            if let Some(at) = g.mark_on(map, here) {
+                let goal = p.spot(u8render::project(at.0, at.1, 0));
+                goal_mark(canvas, rc, centre, zoom * s as f32, goal, s, g.colour());
+            }
         }
         if let Some(a) = spot.filter(|_| map == here) {
             let (ax, ay) = p.spot(a);
@@ -709,35 +713,54 @@ impl crate::App {
         let help = crate::draw::small_text(ui, help, pal);
         let x = (vw as i32 - BIG_EDGE - help.w as i32).max(BIG_EDGE + name.w as i32 + 12);
         u8render::text::draw_plain(canvas, ui_ss, &help, x, (BIG_TOP - help.h as i32) / 2);
-        // What to do next, along the bottom (and where, if it's another area).
-        if let Some(g) = goal {
-            let mut line = format!("Next: {}", crate::objectives::STEPS[g.step].text);
-            if let Some(m) = g.area.filter(|&m| m != map) {
-                line.push_str(&format!(" ({})", crate::presence::place(m)));
-            }
-            // Wrapped at word breaks to at most a third of the view across, the lines centred,
-            // the box under them as wide as the widest.
+        // What to do next, along the bottom (and where, if it's another area): the main story,
+        // then each side quest begun, a gap between them.
+        if !goals.is_empty() {
+            // Each wrapped at word breaks to at most a third of the view across, the lines
+            // centred, the box under them as wide as the widest.
             let most = (vw as i32 / 3).max(110);
             let text = |s: &str| crate::draw::small_text(ui, s, pal);
-            let mut lines: Vec<String> = vec![];
-            for word in line.split_whitespace() {
-                match lines.last_mut() {
-                    Some(l) if text(&format!("{l} {word}")).w as i32 <= most => {
-                        l.push(' ');
-                        l.push_str(word);
+            let mut lines: Vec<Option<String>> = vec![]; // (None: the gap between two)
+            for g in &goals {
+                if !lines.is_empty() {
+                    lines.push(None);
+                }
+                let mut line = g.line();
+                // (An area with no name of its own goes unnamed: "Pagan" says nothing.)
+                let place = g.area.filter(|&m| m != map).map(crate::presence::place);
+                if let Some(p) = place.filter(|&p| p != "Pagan") {
+                    line.push_str(&format!(" ({p})"));
+                }
+                let first = lines.len();
+                for word in line.split_whitespace() {
+                    let started = lines.len() > first; // (this one's begun: add to its last line)
+                    match lines.last_mut() {
+                        Some(Some(l)) if started && text(&format!("{l} {word}")).w as i32 <= most => {
+                            l.push(' ');
+                            l.push_str(word);
+                        }
+                        _ => lines.push(Some(word.to_string())),
                     }
-                    _ => lines.push(word.to_string()),
                 }
             }
-            let imgs: Vec<_> = lines.iter().map(|l| text(l)).collect();
-            let row = imgs.iter().map(|i| i.h as i32).max().unwrap_or(9) + 2;
-            let wide = imgs.iter().map(|i| i.w as i32).max().unwrap_or(0);
-            let top = vh as i32 - BIG_EDGE - 4 - row * imgs.len() as i32;
+            let imgs: Vec<_> = lines.iter().map(|l| l.as_deref().map(text)).collect();
+            let row = imgs.iter().flatten().map(|i| i.h as i32).max().unwrap_or(9) + 2;
+            let gap = row / 2;
+            let tall: i32 = imgs.iter().map(|i| if i.is_some() { row } else { gap }).sum();
+            let wide = imgs.iter().flatten().map(|i| i.w as i32).max().unwrap_or(0);
+            let top = vh as i32 - BIG_EDGE - 4 - tall;
             let x0 = (vw as i32 - wide) / 2;
-            u8render::text::shade(canvas, ui_ss, [x0 - 5, top - 3, wide + 10, row * imgs.len() as i32 + 4]);
-            for (n, img) in imgs.iter().enumerate() {
-                let x = (vw as i32 - img.w as i32) / 2;
-                u8render::text::draw_plain(canvas, ui_ss, img, x, top + n as i32 * row);
+            u8render::text::shade(canvas, ui_ss, [x0 - 5, top - 3, wide + 10, tall + 4]);
+            let mut y = top;
+            for img in &imgs {
+                match img {
+                    Some(img) => {
+                        let x = (vw as i32 - img.w as i32) / 2;
+                        u8render::text::draw_plain(canvas, ui_ss, img, x, y);
+                        y += row;
+                    }
+                    None => y += gap,
+                }
             }
         }
     }
@@ -749,7 +772,7 @@ impl crate::App {
         let Some(spot) = self.avatar_spot() else { return };
         let r = small_rect(view);
         let people = self.people();
-        let goal = self.objectives.now.as_ref().and_then(|g| g.mark_on(here, here));
+        let goals: Vec<_> = self.objectives.all().filter_map(|g| Some((g.mark_on(here, here)?, g.colour()))).collect();
         let seen = self.maps.seen.remove(&here).unwrap_or_default(); // (put back below)
         let Some(p) = self.maps.picture(&self.game.data, here, here) else {
             self.maps.seen.insert(here, seen);
@@ -759,9 +782,11 @@ impl crate::App {
         let rc = [r[0] * s, r[1] * s, r[2] * s, r[3] * s];
         p.show(canvas, rc, p.spot(spot), SMALL_ZOOM * s as f32, &seen);
         draw_people(canvas, &people, p, &seen, rc, p.spot(spot), SMALL_ZOOM * s as f32, s.max(1));
-        // What to do next, if it's on this area: a star, or an arrow at the edge its way.
-        if let Some(at) = goal {
-            goal_mark(canvas, rc, p.spot(spot), SMALL_ZOOM * s as f32, p.spot(u8render::project(at.0, at.1, 0)), s);
+        // What to do next, if it's on this area: a star, or an arrow at the edge its way (the
+        // main story's over the side quests').
+        for &(at, colour) in goals.iter().rev() {
+            let goal = p.spot(u8render::project(at.0, at.1, 0));
+            goal_mark(canvas, rc, p.spot(spot), SMALL_ZOOM * s as f32, goal, s, colour);
         }
         self.maps.seen.insert(here, seen);
         mark(canvas, (rc[0] + rc[2] / 2, rc[1] + rc[3] / 2), s.max(1));
@@ -917,7 +942,7 @@ mod tests {
         ppm(&px, view, "map_big_ingame");
         // A long one wraps, in a narrower box (rows of the box's colour well above the bottom).
         let now = app.objectives.now.clone();
-        app.objectives.now = Some(crate::objectives::Now { step: 3, area: Some(8), at: None, via: None });
+        app.objectives.now = Some(crate::objectives::Now { quest: None, step: 3, area: Some(8), at: None, via: None });
         let mut long = vec![0u8; (view.0 * view.1 * 4) as usize];
         app.draw_big_map(&mut Canvas::new(&mut long, view.0, view.1), 1, view);
         ppm(&long, view, "map_big_wrapped");
@@ -926,7 +951,18 @@ mod tests {
             .filter(|&y| y > view.1 - 60)
             .count();
         assert!(text_rows > 12, "two lines or more: {text_rows} rows of text");
-        app.objectives.now = now;
+        // A side quest besides: a silver star of its own, and its line under the main story's.
+        app.objectives.now = now.clone();
+        let me = app.game.world.get(crate::AVATAR).map(|a| (a.x - 200, a.y + 100, a.z)).unwrap();
+        app.objectives.side =
+            vec![crate::objectives::Now { quest: Some(0), step: 2, area: Some(here), at: Some(me), via: None }];
+        let mut both = vec![0u8; (view.0 * view.1 * 4) as usize];
+        app.draw_big_map(&mut Canvas::new(&mut both, view.0, view.1), 1, view);
+        ppm(&both, view, "map_big_side");
+        let silver = crate::objectives::SILVER;
+        assert!(both.chunks(4).any(|p| p == silver), "a side quest's silver star");
+        assert!(both.chunks(4).any(|p| p == gold), "and the main story's gold one");
+        app.objectives.side.clear();
         let z = app.maps.zoom;
         app.map_wheel(2.0);
         assert!(app.maps.zoom > z, "the wheel zooms in");

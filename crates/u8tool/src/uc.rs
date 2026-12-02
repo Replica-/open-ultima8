@@ -12,6 +12,12 @@ pub fn run(a: &Args, gd: &GameData) -> Result<()> {
     let (uc, flags) = u8data::load_usecode(a.data())?;
     match a.get(2, "list").as_str() {
         "list" => list(&uc),
+        "globals" => {
+            for g in &uc.globals {
+                say!("{:5} {:2} {}", g.offset, g.size, g.name);
+            }
+            Ok(())
+        }
         "dis" => dis(a, &uc),
         "run" => run_event(a, gd, &uc, flags.as_deref()),
         "smoke" => smoke(a, gd, &uc, flags.as_deref()),

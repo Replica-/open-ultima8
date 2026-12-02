@@ -34,6 +34,7 @@ const USAGE: &str = "usage: u8tool <data-dir> <command>
                                              (default: new); at tenebrae, plateau, catacombs, mountainking,
                                              argentrock, carthax, carthax-drained or crag
   uc list | uc dis <class> [event|@hexoffset|all]   list / disassemble usecode classes
+  uc globals                                 the scripts' named globals (story flags): offset, size, name
   uc run <map> <x> <y> <look|use|hatch|N> [cut=Z] [png=out.png] [answers…]
                                              run an event on the item under a screen point
                                              (`s <shape>` / `id <id>` instead of x y picks by shape or id)

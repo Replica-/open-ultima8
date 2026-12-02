@@ -45,7 +45,10 @@
   worded only from what you'd know by then. Both maps show a gold star where it is (or an arrow
   at the map's edge pointing its way), and when it's in another area they point to the way out
   of this one that leads there. It follows the game's own story flags, and skipping a step or
-  doing one out of order doesn't hold it back. F1 → Game → What to do next turns it off.
+  doing one out of order doesn't hold it back. Side quests the townsfolk tell you of (Orlok's
+  ghost in the hills, Torwin's ring, the lost hammer Bone Crusher) show too once you've heard
+  of them, with a silver star, until they're done; things merely hidden don't.
+  F1 → Game → What to do next turns it off.
 - **See where you'd land.** Hold **Space** standing still: a ring shows where a jump towards the
   pointer would land (green), or a red cross where you can't reach or stand; let go to jump.
 - **One click to use.** A left click (or a tap) uses a thing at once; no double-clicking. Resting
