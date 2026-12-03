@@ -50,6 +50,7 @@ impl App {
         input.jump = std::mem::take(&mut self.jump) && free;
         input.combat = std::mem::take(&mut self.combat) && free;
         input.attack = std::mem::take(&mut self.attack) && free;
+        let attack_at = std::mem::take(&mut self.attack_at).filter(|_| input.attack);
         input.kick = std::mem::take(&mut self.kick) && free;
         input.block = free && self.left && self.guard;
         // (From the pad with nothing leaning and the pointer not moved since it walked: the way
@@ -58,7 +59,12 @@ impl App {
         if (input.attack || input.kick || input.block) && input.dir.is_none() && !facing {
             // Not facing the pointer (WORLD.C): a block press or a kick only turns him, a swing
             // turns him first, and busy he does none of it.
-            let aim = self.pointer().filter(|p| p.1 != mouse::Reach::Short).map(|p| mouse::facing(p.0));
+            // (A swing at someone clicked on: towards them, however near; the pointer may be on
+            // their head, up the screen from where they stand.)
+            let aim = match attack_at {
+                Some(t) => Some(self.game.dir_to(AVATAR, t)),
+                None => self.pointer().filter(|p| p.1 != mouse::Reach::Short).map(|p| mouse::facing(p.0)),
+            };
             if let (Some(d), Some(a)) = (aim, self.game.avatar.as_mut()) {
                 if a.dir != d && !a.blocking() {
                     let free = !a.busy();

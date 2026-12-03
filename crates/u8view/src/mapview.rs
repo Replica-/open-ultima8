@@ -419,6 +419,41 @@ fn small_rect((vw, _): (u32, u32)) -> [i32; 4] {
     [vw as i32 - SMALL_SIZE.0 - SMALL_MARGIN, SMALL_MARGIN, SMALL_SIZE.0, SMALL_SIZE.1]
 }
 
+/// The buttons beside the small map (ours): what each opens, and its picture (a shape and frame:
+/// the backpack as it lies about; the Avatar standing, facing out, his head and shoulders).
+pub const BUTTONS: [(crate::Command, u32, u32); 2] =
+    [(crate::Command::Backpack, u8engine::equip::BACKPACK, 0), (crate::Command::Paperdoll, 1, 3)];
+/// A button's size, and the room between them and the map (interface pixels).
+const BUTTON: i32 = 22;
+const BUTTON_GAP: i32 = 3;
+
+/// Where the buttons go: a column down the small map's left side.
+pub fn button_rects(view: (u32, u32)) -> [[i32; 4]; 2] {
+    let r = small_rect(view);
+    let x = r[0] - BUTTON_GAP - BUTTON;
+    std::array::from_fn(|k| [x, r[1] + k as i32 * (BUTTON + BUTTON_GAP), BUTTON, BUTTON])
+}
+
+/// `sp` drawn with its top-left at (x, y) (canvas pixels), only within `clip` (canvas pixels),
+/// blended over what's there.
+fn blit_within(canvas: &mut Canvas, sp: &u8render::Sprite, (x, y): (i32, i32), clip: [i32; 4]) {
+    let (w, h) = (clip[2].max(0) as u32, clip[3].max(0) as u32);
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    Canvas::new(&mut px, w, h).blit(sp, x - clip[0], y - clip[1]);
+    for (n, p) in px.as_chunks::<4>().0.iter().enumerate() {
+        let (cx, cy) = (clip[0] + (n as u32 % w) as i32, clip[1] + (n as u32 / w) as i32);
+        if p[3] == 0 || cx < 0 || cy < 0 || cx >= canvas.w as i32 || cy >= canvas.h as i32 {
+            continue;
+        }
+        let d = ((cy as u32 * canvas.w + cx as u32) * 4) as usize;
+        let a = p[3] as u16;
+        for k in 0..3 {
+            canvas.px[d + k] = ((p[k] as u16 * a + canvas.px[d + k] as u16 * (255 - a)) / 255) as u8;
+        }
+        canvas.px[d + 3] = canvas.px[d + 3].max(p[3]);
+    }
+}
+
 /// An area's name: the place it's part of, and its number.
 fn area_name(map: u16) -> String {
     format!("{} (area {map})", crate::presence::place(map))
@@ -765,6 +800,45 @@ impl crate::App {
         }
     }
 
+    /// The buttons beside the small map: the backpack and the Avatar (his paperdoll), each on a
+    /// dark square in the map's edge colour, lit under the pointer.
+    pub(super) fn draw_map_buttons(&mut self, canvas: &mut Canvas, ui_ss: u32, view: (u32, u32)) {
+        let (s, mouse) = (ui_ss as i32, self.mouse_game());
+        for (r, &(_, shape, frame)) in button_rects(view).iter().zip(&BUTTONS) {
+            let over = (r[0]..r[0] + r[2]).contains(&mouse.0) && (r[1]..r[1] + r[3]).contains(&mouse.1);
+            let edge = if over { [200, 170, 110, 255] } else { EDGE };
+            u8render::text::block(canvas, ui_ss, [r[0] - 1, r[1] - 1, r[2] + 2, r[3] + 2], edge);
+            u8render::text::block(canvas, ui_ss, *r, [22, 20, 18, 255]);
+            let Some(sp) = self.ui_cache.get(&self.game.data, shape, frame, false) else { continue };
+            let rc = [r[0] * s, r[1] * s, r[2] * s, r[3] * s];
+            // Centred across; down, centred if it fits, else from its top (his head and
+            // shoulders), a little in.
+            let x = rc[0] + (rc[2] - sp.w as i32) / 2;
+            let y = if (sp.h as i32) <= rc[3] { rc[1] + (rc[3] - sp.h as i32) / 2 } else { rc[1] + 2 * s };
+            blit_within(canvas, &sp, (x, y), rc);
+        }
+    }
+
+    /// A press on a button beside the small map (when it's shown): what it opens, opened.
+    pub(super) fn map_button_press(&mut self) -> bool {
+        let Some(c) = self.map_button_at(self.view_size(), self.mouse_game()) else { return false };
+        self.command(c);
+        self.dirty = true;
+        true
+    }
+
+    /// Which button beside the small map is at `(x, y)` (interface pixels) on a `view` overlay,
+    /// if they're shown: what it opens.
+    fn map_button_at(&self, view: (u32, u32), (x, y): (i32, i32)) -> Option<crate::Command> {
+        if !self.settings.minimap || self.maps.big.is_some() {
+            return None;
+        }
+        let k = button_rects(view)
+            .iter()
+            .position(|r| (r[0]..r[0] + r[2]).contains(&x) && (r[1]..r[1] + r[3]).contains(&y))?;
+        Some(BUTTONS[k].0)
+    }
+
     /// The small map in the top-right corner: the Avatar's area round him, his mark in the
     /// middle, the place's name under it.
     pub(super) fn draw_small_map(&mut self, canvas: &mut Canvas, ui_ss: u32, view: (u32, u32)) {
@@ -991,5 +1065,43 @@ mod tests {
         let gold = crate::objectives::GOLD;
         assert!(px.chunks(4).any(|p| p == gold), "what to do next on it (Devon, beside him)");
         ppm(&px, view, "map_small");
+    }
+
+    /// The backpack and the Avatar beside the small map: drawn there (not just their squares),
+    /// and a press on one is taken (the rest of the screen isn't).
+    #[test]
+    #[ignore] // needs U8 data
+    fn the_buttons_by_the_small_map() {
+        let Ok(dir) = std::env::var("U8_DATA") else { return };
+        let root = std::path::PathBuf::from(&dir);
+        let game = u8engine::Game::open(&root, Some(0), None).unwrap();
+        let mut app = crate::App::new(game, &root);
+        let view = (640u32, 400u32);
+        let mut px = vec![0u8; (view.0 * view.1 * 4) as usize];
+        app.draw_small_map(&mut Canvas::new(&mut px, view.0, view.1), 1, view);
+        app.draw_map_buttons(&mut Canvas::new(&mut px, view.0, view.1), 1, view);
+        ppm(&px, view, "map_buttons");
+        let rects = button_rects(view);
+        let map = small_rect(view);
+        for r in rects {
+            assert!(r[0] + r[2] < map[0], "left of the map");
+            let colours: std::collections::HashSet<[u8; 3]> = (r[1]..r[1] + r[3])
+                .flat_map(|y| (r[0]..r[0] + r[2]).map(move |x| (x, y)))
+                .map(|(x, y)| {
+                    let d = ((y as u32 * view.0 + x as u32) * 4) as usize;
+                    [px[d], px[d + 1], px[d + 2]]
+                })
+                .collect();
+            assert!(colours.len() > 8, "a picture on it, not a plain square: {} colours", colours.len());
+        }
+        let at = |r: [i32; 4]| (r[0] + r[2] / 2, r[1] + r[3] / 2);
+        use crate::Command as C;
+        assert!(matches!(app.map_button_at(view, at(rects[0])), Some(C::Backpack)), "the backpack");
+        assert!(matches!(app.map_button_at(view, at(rects[1])), Some(C::Paperdoll)), "the Avatar");
+        assert!(app.map_button_at(view, at(map)).is_none(), "the map itself isn't a button");
+        app.maps.big = Some(app.game.world.map());
+        assert!(app.map_button_at(view, at(rects[0])).is_none(), "not under the big map");
+        (app.maps.big, app.settings.minimap) = (None, false);
+        assert!(app.map_button_at(view, at(rects[1])).is_none(), "no small map, no buttons");
     }
 }

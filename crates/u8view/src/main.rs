@@ -7,7 +7,7 @@
 //! Keys: arrows/WASD walk too (Shift run) or scroll the free camera · Space jump · 1–9 pick a reply
 //!   Esc game menu (or close pages and speech) · J diary · Backspace close pages and speech · Alt-X quit · +/- zoom · PgUp/PgDn other maps · Home recentre
 //!   F1 settings · F2 upscaler · F3 cutaway · F4 roofs · F5 editor view · F6 follow/free camera
-//!   F7 / F8 quick save / load · F9 stop all scripts · F10 colour fix · F11 fullscreen · F12 frame time · [ ] gamma
+//!   F7 / F8 quick save / load · F9 stop all scripts · F10 colour fix · F11 / Alt+Enter fullscreen · F12 frame time · [ ] gamma
 //!   P music on/off (Shift+P effects) · N next song (Shift = previous) · 9/0 volume
 //! Controller (Xbox names; Steam Deck, ROG Ally): left stick walk (tilt: careful, walk, run) ·
 //!   D-pad walk, or move the choice in menus and replies · right stick pointer · A left button
@@ -146,6 +146,8 @@ struct App {
     /// In combat stance: swing (double left click), kick (double right click), block (left held
     /// from a single press: `guard`; `last_left` is that press).
     attack: bool,
+    /// The one a swing is at (ours: a click on someone in combat swings at them), faced first.
+    attack_at: Option<ObjId>,
     kick: bool,
     guard: bool,
     last_left: Option<Instant>,
@@ -322,6 +324,7 @@ impl App {
             landing: None,
             combat: false,
             attack: false,
+            attack_at: None,
             kick: false,
             guard: false,
             last_left: None,

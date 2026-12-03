@@ -168,15 +168,24 @@ impl App {
         if down && self.window_press() {
             return;
         }
+        // The backpack or the Avatar beside the small map (under any window: that came first).
+        if down && self.map_button_press() {
+            self.left_jumped = true; // (the release isn't a click)
+            return;
+        }
         if down {
             if self.right && self.controlling() {
                 self.both_buttons();
             } else if self.controlling() && self.game.in_combat() && !self.over_window() {
                 // In combat stance (WORLD.C): a press blocks while held, a double click swings.
+                // Ours: a press on someone alive swings at them at once (one click, as anywhere
+                // else), turning to them first.
                 let now = Instant::now();
                 let double = self.last_left.is_some_and(|t| now - t < DOUBLE_CLICK);
-                (self.attack, self.guard) = (double, !double);
-                self.last_left = (!double).then_some(now);
+                let foe = self.someone_under_mouse();
+                let swing = double || foe.is_some();
+                (self.attack, self.attack_at, self.guard) = (swing, foe, !swing);
+                self.last_left = (!swing).then_some(now);
                 self.left_jumped = true; // (and isn't a click)
             } else {
                 self.press = Some(self.mouse);
@@ -204,6 +213,17 @@ impl App {
             Some(gumps::Hit::Window(_) | gumps::Hit::Gauge | gumps::Hit::TakeAll(_)) => None,
             None => self.painter.pick(&self.game.data, &mut self.game.world, wx, wy, opts),
         }
+    }
+
+    /// Someone alive under the pointer on the map (not the Avatar, not in a window): who a click
+    /// in combat swings at.
+    pub(super) fn someone_under_mouse(&mut self) -> Option<ObjId> {
+        if self.over_window() {
+            return None;
+        }
+        let ((wx, wy), opts) = (self.mouse_world(), self.view.opts);
+        let id = self.painter.pick(&self.game.data, &mut self.game.world, wx, wy, opts)?;
+        (id != AVATAR && self.game.stats.get(id).is_some_and(|s| !s.dead)).then_some(id)
     }
 
     /// The player picked `id` with the targeting cursor (0: declined).
@@ -698,6 +718,65 @@ mod tests {
     use super::*;
 
     /// A chest by the Avatar, open, with a few light things in it (new game, save 0).
+    /// In combat, a click on a torax right beside the Avatar (him facing away) swings at it:
+    /// he turns to it first (near as it is), swings, and the swing reaches it.
+    #[test]
+    #[ignore] // needs U8 data
+    fn a_click_on_a_foe_in_combat_swings_at_it() {
+        let Ok(dir) = std::env::var("U8_DATA") else { return };
+        let root = std::path::PathBuf::from(&dir);
+        let game = u8engine::Game::open(&root, Some(0), None).unwrap();
+        let mut app = App::new(game, &root);
+        (app.menu, app.film) = (None, None);
+        app.game.set_avatar_name("Avatar");
+        let a = app.game.world.get(AVATAR).unwrap();
+        // A torax (shape 120) standing (egg activity 2) a step from him, where there's room.
+        let near = [(96, 0), (-96, 0), (0, 96), (0, -96), (96, 96), (-96, -96), (128, 0), (0, 128)];
+        let torax = near
+            .iter()
+            .find_map(|&(dx, dy)| {
+                let (x, y, z) = (a.x + dx, a.y + dy, a.z);
+                app.game.hatch_monster(u8data::map::Item { quality: 120, mapnum: 2, x, y, z, ..Default::default() })
+            })
+            .expect("room for a torax");
+        let step = || std::thread::sleep(std::time::Duration::from_millis(20));
+        app.command(crate::Command::Combat);
+        for _ in 0..60 {
+            app.update();
+            step();
+        }
+        assert!(app.game.in_combat(), "in combat stance");
+        let towards = app.game.dir_to(AVATAR, torax);
+        let away = (towards + 4) % 8;
+        app.game.avatar.as_mut().unwrap().dir = away;
+        // (As a click on it: a swing at it.)
+        (app.attack, app.attack_at) = (true, Some(torax));
+        app.update();
+        assert_eq!(app.game.avatar.as_ref().unwrap().dir, towards, "turned to it");
+        let mut swung = false;
+        for _ in 0..40 {
+            step();
+            app.update();
+            swung |= app.game.world.last_anim(AVATAR) == u8data::anim::action::ATTACK;
+        }
+        assert!(swung, "swung");
+        assert!((1..=3).any(|r| app.game.swing_target(AVATAR, towards, r) == Some(torax)), "the swing reaches it");
+        // (How often a swing gets through its armour, for the record.)
+        let hp = |app: &App| app.game.stats.get(torax).map_or(0, |s| s.hp);
+        let (start, mut hits) = (hp(&app), 0);
+        for _ in 0..20 {
+            let before = hp(&app);
+            (app.attack, app.attack_at) = (true, Some(torax));
+            for _ in 0..40 {
+                step();
+                app.update();
+            }
+            hits += (hp(&app) < before) as u32;
+        }
+        eprintln!("torax: {start} hit points, {hits} of 20 swings hurt it, {} left", hp(&app));
+        assert!(hits > 0, "clicks on it hurt it");
+    }
+
     fn chest_by_the_avatar(dir: &str) -> (App, ObjId, Vec<ObjId>) {
         let root = std::path::PathBuf::from(dir);
         let game = u8engine::Game::open(&root, Some(0), None).unwrap();

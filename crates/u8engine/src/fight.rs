@@ -394,7 +394,7 @@ impl Game {
     }
 
     /// Facing from `id`'s middle to `t`'s.
-    pub(crate) fn dir_to(&self, id: ObjId, t: ObjId) -> usize {
+    pub fn dir_to(&self, id: ObjId, t: ObjId) -> usize {
         let mid = |id: ObjId| {
             let w = &self.world;
             w.index(id).map(|i| w.entry(i).bounds()).map(|b| ((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2))

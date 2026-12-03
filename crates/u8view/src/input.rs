@@ -67,9 +67,16 @@ impl From<winit::keyboard::ModifiersState> for Mods {
     }
 }
 
+/// Alt+Enter (either Enter): full screen, as in most Windows games. Before anything else gets
+/// the key.
+pub fn fullscreen_key(k: KeyCode, m: Mods) -> bool {
+    m.alt && matches!(k, KeyCode::Enter | KeyCode::NumpadEnter)
+}
+
 pub fn bind(k: KeyCode, m: Mods) -> Option<Command> {
     use Command::*;
     Some(match k {
+        k if fullscreen_key(k, m) => Fullscreen,
         KeyCode::KeyX if m.alt => Quit,
         KeyCode::KeyQ if m.ctrl => Quit,
         KeyCode::KeyH if m.alt => SwapButtons,
@@ -167,4 +174,22 @@ pub fn facing_of(axes: (i32, i32)) -> Option<usize> {
         (-1, -1) => 6,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Alt+Enter (either Enter) is full screen, as F11; Enter alone isn't.
+    #[test]
+    fn alt_enter_is_full_screen() {
+        let alt = Mods { alt: true, ..Default::default() };
+        for k in [KeyCode::Enter, KeyCode::NumpadEnter] {
+            assert!(fullscreen_key(k, alt));
+            assert!(matches!(bind(k, alt), Some(Command::Fullscreen)));
+            assert!(!fullscreen_key(k, Mods::default()), "Enter alone");
+        }
+        assert!(matches!(bind(KeyCode::F11, Mods::default()), Some(Command::Fullscreen)));
+        assert!(matches!(bind(KeyCode::KeyX, alt), Some(Command::Quit)), "Alt+X still quits");
+    }
 }

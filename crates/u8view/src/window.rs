@@ -88,6 +88,15 @@ impl ApplicationHandler for App {
                     }
                     return;
                 }
+                // Alt+Enter: full screen, whatever else has the keyboard (a menu, the settings,
+                // a conversation would take the Enter otherwise).
+                if input::fullscreen_key(k, self.mods) {
+                    if !event.repeat {
+                        self.command(Command::Fullscreen);
+                        self.keep_settings();
+                    }
+                    return;
+                }
                 if let Some(s) = &mut self.slider {
                     if let Some(a) = s.key(k) {
                         self.answer_slider(a);

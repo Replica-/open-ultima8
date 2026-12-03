@@ -275,6 +275,7 @@ impl App {
         }
         if self.settings.minimap && self.maps.big.is_none() {
             self.draw_small_map(canvas, ui_ss, (vw, vh));
+            self.draw_map_buttons(canvas, ui_ss, (vw, vh));
         }
         self.draw_windows(canvas, ui_ss);
         if let (Some(controls::Ghost::Window), Some(it)) =

@@ -38,7 +38,8 @@
   instruments are no longer wrongly "translated" from the MT-32. Settings → Sound → Music sound
   also offers a SoundFont, or the Sound Blaster's FM chip with the game's own FM instruments.
 - **Maps.** **M** opens a big map of the area you're in: wheel to zoom, drag to move, arrows for
-  the other areas you've been to, Home back to yours. A small map sits in the top-right corner.
+  the other areas you've been to, Home back to yours. A small map sits in the top-right corner,
+  with a backpack and the Avatar beside it: click them to open your backpack or paperdoll.
   They're plain charts: water blue, grass green, rock grey, earth brown, with people as dots
   (red: those who'd fight you). Both show only what you've seen, kept with each save.
 - **What to do next.** The big map (M) says what to do next in the main story along its foot,
@@ -174,7 +175,7 @@ out, the faster you go.
 | **left click** | use (doors, levers, signs, people, a body to search it); with the paperdoll open, put on a weapon or armour |
 | rest the pointer on a thing | see what it is |
 | **right click** on a thing in a bag or chest | take it into your backpack |
-| **left click** in combat | swing towards the pointer; hold to block |
+| **left click** in combat | on someone: turn to them and swing; elsewhere, double-click to swing towards the pointer; hold to block |
 | **double right-click** on the Avatar | draw or put away your weapon |
 | **double right-click** elsewhere in combat | kick |
 | **middle drag** | pan the camera (**F6** or **Home** to come back) |
@@ -186,7 +187,7 @@ out, the faster you go.
 | **Space** | jump. Standing, hold it to see where you'd land by the pointer (green: you can; a red cross: too far or nothing to land on; yellow: straight up) and let go to jump there; on the move, a running leap at once; hanging from a ledge, pull up |
 | **C** | weapon out / away |
 | **1-9** | pick a reply |
-| **I / Z** | backpack / paperdoll (equipment and stats) |
+| **I / Z** | backpack / paperdoll (equipment and stats); or click the backpack or the Avatar beside the small map |
 | **M** | the map (arrows: other areas you've been to; wheel zooms, drag moves) |
 | **J** | the diary, to save (Esc → Read Diary loads) |
 | **Esc** | the game menu; first puts away pages and speech |
@@ -202,7 +203,7 @@ out, the faster you go.
 | **F6** | follow the Avatar / free camera |
 | **F9** | stop all scripts (if a scene ever leaves you stuck) |
 | **F10 / [ ]** | colour fix (if the picture looks washed out) / brightness |
-| **F11** | full screen |
+| **F11** or **Alt+Enter** | full screen |
 | **P / Shift-P** | music / sound effects on/off |
 | **N / Shift-N** | next / previous song |
 
